@@ -43,9 +43,14 @@ public class PaymentOrder extends BaseEntity {
     private Long id;
 
     /** Đơn thanh toán của một vé (1-1). */
-    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "ticket_id", unique = true)
     private Ticket ticket;
+
+    /** Exactly one of ticket / ptAddon is present. Original ticket orders stay 1-1. */
+    @OneToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "pt_addon_id", unique = true)
+    private SessionPtAddon ptAddon;
 
     /** Mã đối soát duy nhất, đặt trong nội dung chuyển khoản VietQR. */
     @Column(name = "ref_code", nullable = false, unique = true, length = 40)

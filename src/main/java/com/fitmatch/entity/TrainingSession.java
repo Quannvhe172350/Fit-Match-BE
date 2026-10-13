@@ -121,6 +121,10 @@ public class TrainingSession extends BaseEntity {
     @Column(name = "cancel_refund_amount", precision = 12, scale = 2)
     private BigDecimal cancelRefundAmount;
 
+    @Column(name = "pt_addon_paid", nullable = false)
+    @Builder.Default
+    private boolean ptAddonPaid = false;
+
     /** Chống lost-update khi khách dời lịch trùng lúc job hoàn tất buổi. */
     @Version
     @Column(nullable = false)

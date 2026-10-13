@@ -65,6 +65,7 @@ class TicketDisputeServiceImplTest {
     @Mock private NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.support.DisputeWindow disputeWindow;
     @InjectMocks private TicketDisputeServiceImpl service;
+    @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     @BeforeEach
     void setUp() {

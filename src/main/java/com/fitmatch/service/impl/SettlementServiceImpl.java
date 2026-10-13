@@ -34,6 +34,7 @@ public class SettlementServiceImpl implements SettlementService {
     private final AuditService auditService;
     private final com.fitmatch.service.support.DisputeWindow disputeWindow;
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
+    private final com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     @Override
     public void markTicketHeld(Ticket ticket) {
@@ -131,7 +132,8 @@ public class SettlementServiceImpl implements SettlementService {
         }
         BigDecimal alreadyRefunded = nvl(ticket.getPtRefundedAmount())
                 .add(nvl(ticket.getSessionRefundedAmount()));
-        return paid.subtract(alreadyRefunded).max(BigDecimal.ZERO);
+        return paid.subtract(alreadyRefunded).max(BigDecimal.ZERO)
+                .add(nvl(addonRepository.remainingPaidForTicket(ticket.getId())));
     }
 
     private static BigDecimal nvl(BigDecimal v) {

@@ -26,6 +26,7 @@ public class TrainingSessionResponse {
     private SessionStatus status;
 
     private Long ptProfileId;
+    private boolean ptAddonPaid;
     private String ptName;
     private LocalTime ptSlotStart;
     private LocalTime ptSlotEnd;
@@ -58,6 +59,7 @@ public class TrainingSessionResponse {
                 .sessionDate(s.getSessionDate())
                 .status(s.getStatus())
                 .ptProfileId(s.getPtProfile() != null ? s.getPtProfile().getId() : null)
+                .ptAddonPaid(s.isPtAddonPaid())
                 .ptName(s.getPtProfile() != null ? s.getPtProfile().getDisplayName() : null)
                 .ptSlotStart(s.getPtSlotStart())
                 .ptSlotEnd(s.getPtSlotEnd())

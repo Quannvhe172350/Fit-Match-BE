@@ -61,6 +61,7 @@ class PtSlotValidatorTest {
     /** Toán học slot là logic thuần, mock nó chỉ làm test kiểm chính cái mock. */
     @Spy private ShiftSlotResolver slotResolver = new ShiftSlotResolver();
     @InjectMocks private PtSlotValidator validator;
+    @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     private GymShift eveningShift;
 

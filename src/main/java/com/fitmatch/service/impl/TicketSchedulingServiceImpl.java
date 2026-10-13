@@ -53,6 +53,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     private final SessionPtCancellationService ptCancellationService;
     private final com.fitmatch.service.support.SessionCancelRefundCalculator cancelRefundCalculator;
     private final com.fitmatch.service.WalletService walletService;
+    private final com.fitmatch.service.SessionPtAddonService addonService;
 
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -122,6 +123,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
         Ticket ticket = session.getTicket();
         schedulingValidator.assertReschedulable(ticket, session, date);
 
@@ -144,6 +146,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
             session.setPtSlotEnd(slot.endTime());
         }
         session.setSessionDate(date);
+        addonService.cancelPending(session);
         if (ticket.getStartDate() != null && date.isBefore(ticket.getStartDate())) {
             ticket.setStartDate(date);
         }
@@ -159,6 +162,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     public TrainingSessionResponse setPt(String customerUsername, Long sessionId,
                                          UpdateSessionPtRequest request) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
         Ticket ticket = session.getTicket();
         assertEditableSession(session);
 
@@ -179,6 +183,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     @Transactional
     public TrainingSessionResponse removePt(String customerUsername, Long sessionId) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
         assertEditableSession(session);
         if (session.getPtProfile() == null) {
             return TrainingSessionResponse.of(session);
@@ -263,7 +268,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     /** Gán PT + khung giờ vào một buổi, sau khi qua đủ năm điều kiện của PtSlotValidator. */
     private void applyPt(Ticket ticket, TrainingSession session, Long ptId,
                          LocalTime slotStart, LocalDate date) {
-        if (!ticket.isWithPt()) {
+        if (!ticket.isWithPt() && !session.isPtAddonPaid()) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Vé này không kèm PT — mua vé có PT để chọn huấn luyện viên");
         }
@@ -319,6 +324,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     public com.fitmatch.dto.ticket.SessionCancellationQuote cancel(String customerUsername,
                                                                     Long sessionId, String reason) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
         String blocker = cancelBlocker(session);
         if (blocker != null) {
             throw new BusinessException(ErrorCode.INVALID_STATE, blocker);
@@ -327,6 +333,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         Ticket ticket = session.getTicket();
         var quote = cancelRefundCalculator.quote(session);
         BigDecimal refund = quote.amount();
+        BigDecimal addonRefund = nvl(addonService.refundSession(session, quote.percent()));
 
         /*
          * Ghi sổ TRƯỚC khi chuyển tiền, cùng thứ tự với SessionPtCancellationServiceImpl:
@@ -346,7 +353,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
                     ticket.getCustomer(), ticket.getId(), refund);
         }
 
-        session.setCancelRefundAmount(refund);
+        session.setCancelRefundAmount(refund.add(addonRefund));
         sessionLifecycle.transition(session, SessionStatus.CANCELLED_BY_CUSTOMER,
                 "Khách huỷ, báo trước " + quote.hoursAhead() + "h — hoàn "
                         + quote.percent() + "% (" + refund + " đ)"
@@ -360,14 +367,19 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         // Trả về ĐÚNG báo giá vừa dùng để chuyển tiền, không tính lại: tính lại
         // đọc đồng hồ lần thứ hai, và một mốc vừa trôi qua giữa hai lần đọc sẽ
         // làm thông báo cho khách nói một con số khác con số thật sự vào ví.
-        return com.fitmatch.dto.ticket.SessionCancellationQuote.of(session.getId(), quote,
+        var combinedQuote = new com.fitmatch.service.support.SessionCancelRefundCalculator.Quote(
+                quote.hoursAhead(), quote.percent(), refund.add(addonRefund), quote.perDayValue());
+        return com.fitmatch.dto.ticket.SessionCancellationQuote.of(session.getId(), combinedQuote,
                 cancelRefundCalculator.tiersFor(ticket), null);
     }
 
     private com.fitmatch.dto.ticket.SessionCancellationQuote quoteOf(TrainingSession session,
                                                                      String blocker) {
+        var base = cancelRefundCalculator.quote(session);
+        var combined = new com.fitmatch.service.support.SessionCancelRefundCalculator.Quote(
+                base.hoursAhead(), base.percent(), base.amount().add(nvl(addonService.quotedRefund(session))), base.perDayValue());
         return com.fitmatch.dto.ticket.SessionCancellationQuote.of(session.getId(),
-                cancelRefundCalculator.quote(session),
+                combined,
                 cancelRefundCalculator.tiersFor(session.getTicket()),
                 blocker);
     }
@@ -416,6 +428,12 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     private void assertEditableSession(TrainingSession session) {
+        if (session.getTicket().getStatus() != com.fitmatch.common.enums.TicketStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Vé không còn ở trạng thái sử dụng được");
+        }
+        if (session.isPtAddonPaid() && session.getTicket().getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.HELD) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Khoản PT đang được xử lý hoàn tiền hoặc tranh chấp");
+        }
         if (session.getStatus() != SessionStatus.SCHEDULED) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Buổi tập không còn ở trạng thái đặt trước (hiện: " + session.getStatus() + ")");

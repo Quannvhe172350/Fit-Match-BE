@@ -49,6 +49,7 @@ class SettlementServiceImplTest {
     @Mock private com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.support.DisputeWindow disputeWindow;
     @InjectMocks private SettlementServiceImpl service;
+    @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     private Ticket heldTicket() {
         return Ticket.builder()

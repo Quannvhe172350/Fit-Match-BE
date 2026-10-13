@@ -29,6 +29,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
     private final com.fitmatch.service.support.TicketLifecycle ticketLifecycle;
     private final com.fitmatch.service.support.TicketPromotionReleaser ticketPromotionReleaser;
+    private final com.fitmatch.service.SessionPtAddonService addonService;
 
     @Override
     @Transactional
@@ -94,7 +95,8 @@ public class PaymentServiceImpl implements PaymentService {
         for (PaymentOrder order : overdue) {
             order.setStatus(PaymentStatus.EXPIRED);
             paymentOrderRepository.save(order);
-            cancelledTickets += expireTicketOrder(order);
+            if (order.getPtAddon() != null) addonService.expire(order);
+            else cancelledTickets += expireTicketOrder(order);
         }
         return cancelledTickets;
     }

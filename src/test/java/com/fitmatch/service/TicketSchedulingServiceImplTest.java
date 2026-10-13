@@ -69,6 +69,7 @@ class TicketSchedulingServiceImplTest {
     @Mock private NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.SessionPtCancellationService ptCancellationService;
     @InjectMocks private TicketSchedulingServiceImpl service;
+    @Mock private SessionPtAddonService addonService;
 
     private GymBranch branch;
 

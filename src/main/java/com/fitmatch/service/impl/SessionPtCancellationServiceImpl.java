@@ -45,6 +45,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class SessionPtCancellationServiceImpl implements SessionPtCancellationService {
+    private final com.fitmatch.service.SessionPtAddonService addonService;
 
     private final SessionPtCancellationRepository cancellationRepository;
     private final TrainingSessionRepository sessionRepository;
@@ -66,7 +67,8 @@ public class SessionPtCancellationServiceImpl implements SessionPtCancellationSe
                         s.getId(), PtCancellationStatus.PENDING_CUSTOMER).orElse(null))
                 .filter(java.util.Objects::nonNull)
                 .map(c -> SessionPtCancellationDto.of(c,
-                        refundCalculator.refundForOneDay(c.getTrainingSession().getTicket())))
+                        refundCalculator.refundForOneDay(c.getTrainingSession().getTicket())
+                                .add(addonService.paidForSession(c.getTrainingSession()))))
                 .toList();
     }
 
@@ -158,6 +160,8 @@ public class SessionPtCancellationServiceImpl implements SessionPtCancellationSe
                             + ". Vui lòng chọn HLV thay thế cho buổi này.");
         }
         BigDecimal amount = refundCalculator.refundForOneDay(ticket);
+        BigDecimal addonRefund = addonService.refundSession(session, BigDecimal.valueOf(100));
+        if (addonRefund == null) addonRefund = BigDecimal.ZERO;
         if (amount.signum() > 0) {
             BigDecimal already = ticket.getPtRefundedAmount() == null
                     ? BigDecimal.ZERO : ticket.getPtRefundedAmount();
@@ -168,6 +172,7 @@ public class SessionPtCancellationServiceImpl implements SessionPtCancellationSe
         }
 
         cancellation.setStatus(PtCancellationStatus.REFUNDED);
+        amount = amount.add(addonRefund);
         cancellation.setRefundAmount(amount);
         cancellation.setResolvedAt(LocalDateTime.now());
         cancellationRepository.save(cancellation);

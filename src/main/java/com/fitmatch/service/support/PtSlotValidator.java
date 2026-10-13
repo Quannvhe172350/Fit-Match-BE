@@ -70,6 +70,7 @@ public class PtSlotValidator {
     private final PtLeaveRequestRepository leaveRequestRepository;
     private final TrainingSessionRepository trainingSessionRepository;
     private final ShiftSlotResolver slotResolver;
+    private final com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     /**
      * Ném 409 kèm mọi vi phạm nếu không đặt được; trả về khung giờ đã phân giải
@@ -186,6 +187,12 @@ public class PtSlotValidator {
      */
     public boolean overlapsExistingSession(Long ptId, LocalDate date, ResolvedSlot slot,
                                            Long excludeSessionId) {
+        if (addonRepository.findByPtProfile_IdAndSessionDateAndStatusAndHoldExpiresAtAfter(
+                ptId, date, com.fitmatch.common.enums.PtAddonStatus.PENDING_PAYMENT,
+                java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))).stream()
+                .anyMatch(a -> slotResolver.overlaps(slot.startTime(), slot.endTime(), a.getSlotStart(), a.getSlotEnd()))) {
+            return true;
+        }
         return trainingSessionRepository
                 .findByPtProfile_IdAndSessionDateAndStatusIn(ptId, date, HOLDING_STATUSES).stream()
                 .filter(s -> excludeSessionId == null || !excludeSessionId.equals(s.getId()))

@@ -31,7 +31,8 @@ public class PaymentOrderResponse {
     public static PaymentOrderResponse of(PaymentOrder o) {
         return PaymentOrderResponse.builder()
                 .id(o.getId())
-                .ticketId(o.getTicket() != null ? o.getTicket().getId() : null)
+                .ticketId(o.getTicket() != null ? o.getTicket().getId()
+                        : o.getPtAddon() != null ? o.getPtAddon().getSession().getTicket().getId() : null)
                 .refCode(o.getRefCode())
                 .amount(o.getAmount())
                 .status(o.getStatus())

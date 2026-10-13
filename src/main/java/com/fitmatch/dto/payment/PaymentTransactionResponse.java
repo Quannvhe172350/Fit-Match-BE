@@ -93,6 +93,7 @@ public class PaymentTransactionResponse {
                 b.amountDifference(t.getAmount().subtract(order.getAmount()));
             }
             var ticket = order.getTicket();
+            if (ticket == null && order.getPtAddon() != null) ticket = order.getPtAddon().getSession().getTicket();
             if (ticket != null) {
                 b.ticketId(ticket.getId())
                         .ticketStatus(ticket.getStatus());

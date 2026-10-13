@@ -14,6 +14,8 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
 
     Optional<PaymentOrder> findByRefCode(String refCode);
 
+    Optional<PaymentOrder> findByPtAddon_Id(Long addonId);
+
     Optional<PaymentOrder> findByTicket_Id(Long ticketId);
 
     Optional<PaymentOrder> findByTicket_IdAndTicket_Customer_Username(Long ticketId, String username);

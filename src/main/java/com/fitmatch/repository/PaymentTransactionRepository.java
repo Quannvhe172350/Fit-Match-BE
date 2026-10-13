@@ -17,6 +17,7 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
 
     /** Idempotency: giao dịch Casso đã xử lý chưa. */
     boolean existsByExternalId(String externalId);
+    java.util.Optional<PaymentTransaction> findByExternalId(String externalId);
 
     // UC-053 — hàng đợi đối soát. Dùng derived query cho từng tổ hợp filter thay vì
     // một JPQL kiểu "(:p is null or col = :p)": Hibernate suy kiểu tham số enum từ

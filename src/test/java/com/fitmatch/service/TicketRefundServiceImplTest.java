@@ -73,6 +73,7 @@ class TicketRefundServiceImplTest {
     @Mock private AuditService auditService;
     @Mock private NotificationDispatcher notificationDispatcher;
     @InjectMocks private TicketRefundServiceImpl service;
+    @Mock private SessionPtAddonService addonService;
 
     @BeforeEach
     void setUp() {

@@ -59,7 +59,8 @@ class PaymentServiceImplTest {
         paymentProperties.getVietqr().setTemplate("compact2");
         paymentProperties.getPayment().setOrderTtlHours(24);
         service = new PaymentServiceImpl(paymentOrderRepository, paymentProperties,
-                notificationDispatcher, ticketLifecycle, ticketPromotionReleaser);
+                notificationDispatcher, ticketLifecycle, ticketPromotionReleaser,
+                org.mockito.Mockito.mock(SessionPtAddonService.class));
         when(paymentOrderRepository.save(any(PaymentOrder.class))).thenAnswer(inv -> {
             PaymentOrder o = inv.getArgument(0);
             if (o.getId() == null) o.setId(1L);

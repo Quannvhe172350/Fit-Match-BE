@@ -37,6 +37,7 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class TicketDisputeServiceImpl implements TicketDisputeService {
+    private final com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     /**
      * Vé mở tranh chấp được khi đang dùng hoặc đã dùng hết. Vé chưa thanh toán
@@ -152,7 +153,9 @@ public class TicketDisputeServiceImpl implements TicketDisputeService {
             return BigDecimal.ZERO;
         }
 
-        BigDecimal amount = session == null ? available : perDayValue(ticket).min(available);
+        BigDecimal addonFunds = session == null ? BigDecimal.ZERO : addonRepository.remainingPaidForSession(session.getId());
+        BigDecimal amount = session == null ? available
+                : perDayValue(ticket).add(addonFunds == null ? BigDecimal.ZERO : addonFunds).min(available);
         if (amount.compareTo(BigDecimal.ZERO) <= 0) {
             return BigDecimal.ZERO;
         }

@@ -45,6 +45,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class TicketRefundServiceImpl implements TicketRefundService {
+    private final com.fitmatch.service.SessionPtAddonService addonService;
 
     private final RefundRequestRepository refundRequestRepository;
     private final TicketRepository ticketRepository;
@@ -143,6 +144,9 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         LocalDate today = LocalDate.now();
 
         RefundSplit partial = refundCalculator.partialElapsed(ticket, today);
+        var addonPreview = addonService.previewTicket(ticket);
+        if (addonPreview == null) addonPreview = new com.fitmatch.service.SessionPtAddonService.RefundPreview(
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
         int futureSessions = futureSessions(ticket).size();
 
         return TicketRefundPreviewResponse.builder()
@@ -150,13 +154,13 @@ public class TicketRefundServiceImpl implements TicketRefundService {
                 .ticketId(ticket.getId())
                 .ticketTypeName(ticket.getTicketType().getName())
                 .customerName(ticket.getCustomer().getFullName())
-                .paidAmount(ticket.getPayableAmount())
+                .paidAmount(ticket.getPayableAmount().add(addonPreview.paid()))
                 .dayCount(ticket.getDayCount())
                 .startDate(ticket.getStartDate())
                 .elapsedDays(partial.elapsedDays())
-                .fullRefund(ticket.getPayableAmount())
-                .partialRefund(partial.refund())
-                .retained(partial.retained())
+                .fullRefund(refundCalculator.full(ticket).refund().add(addonPreview.full()))
+                .partialRefund(partial.refund().add(addonPreview.partial()))
+                .retained(partial.retained().add(addonPreview.retained()))
                 // Câu 13: chưa dùng ngày nào -> hai lựa chọn cho ra cùng số tiền,
                 // FE chỉ hiện một nút thay vì bắt admin chọn giữa hai thứ giống nhau.
                 .fullRefundOnly(partial.elapsedDays() == 0)
@@ -170,6 +174,7 @@ public class TicketRefundServiceImpl implements TicketRefundService {
                                   String actorUsername) {
         RefundRequest request = requirePending(refundRequestId);
         Ticket ticket = request.getTicket();
+        addonService.lockTicketForMutation(ticket);
 
         // Chặn double-spend với luồng tranh chấp: mở tranh chấp kéo vé sang
         // DISPUTED và tiền do DisputeFinancialApplier xử lý. Nếu settlement không
@@ -185,12 +190,16 @@ public class TicketRefundServiceImpl implements TicketRefundService {
                 ? refundCalculator.full(ticket)
                 : refundCalculator.partialElapsed(ticket);
 
-        BigDecimal refund = split.refund();
-        BigDecimal retained = split.retained();
+        var addonPreview = addonService.previewTicket(ticket);
+        BigDecimal baseRefund = split.refund();
+        BigDecimal refund = baseRefund.add(addonPreview == null ? BigDecimal.ZERO
+                : mode == RefundMode.FULL ? addonPreview.full() : addonPreview.partial());
+        BigDecimal addonRetained = addonService.refundTicket(ticket, mode == RefundMode.FULL);
+        BigDecimal retained = split.retained().add(addonRetained == null ? BigDecimal.ZERO : addonRetained);
         Long gymId = ticket.getGymProfile().getId();
 
-        if (refund.compareTo(BigDecimal.ZERO) > 0) {
-            walletService.refundToCustomerForTicket(gymId, ticket.getCustomer(), ticket.getId(), refund);
+        if (baseRefund.compareTo(BigDecimal.ZERO) > 0) {
+            walletService.refundToCustomerForTicket(gymId, ticket.getCustomer(), ticket.getId(), baseRefund);
         }
         if (retained.compareTo(BigDecimal.ZERO) > 0) {
             // Phần tương ứng số ngày đã tập thuộc về gym — vào pending settlement

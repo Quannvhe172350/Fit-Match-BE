@@ -67,11 +67,9 @@ class PaymentWebhookServiceImplTest {
 
     @BeforeEach
     void runCallbackInline() {
-        // Chạy callback của transactionTemplate ngay (không cần tx thật).
-        lenient().when(transactionTemplate.execute(any())).thenAnswer(inv -> {
-            TransactionCallback<?> cb = inv.getArgument(0);
-            return cb.doInTransaction(mock(TransactionStatus.class));
-        });
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(transactionTemplate.getTransactionManager()).thenReturn(manager);
+        when(manager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
     }
 
     private CassoWebhookRequest oneItem(String id, BigDecimal amount, String desc) {

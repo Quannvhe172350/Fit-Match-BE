@@ -61,6 +61,7 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
     private final PtAssignmentRepository ptAssignmentRepository;
     private final TrainingSessionRepository sessionRepository;
     private final ShiftSlotResolver slotResolver;
+    private final com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -211,6 +212,12 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
      */
     private Map<String, List<Busy>> busyRanges(List<Long> ptIds, LocalDate from, LocalDate to) {
         Map<String, List<Busy>> byPtDate = new HashMap<>();
+        for (var addon : addonRepository.findByPtProfile_IdInAndSessionDateBetweenAndStatusAndHoldExpiresAtAfter(
+                ptIds, from, to, com.fitmatch.common.enums.PtAddonStatus.PENDING_PAYMENT,
+                java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")))) {
+            byPtDate.computeIfAbsent(key(addon.getPtProfile().getId(), addon.getSessionDate(), null), x -> new ArrayList<>())
+                    .add(new Busy(addon.getSlotStart(), addon.getSlotEnd()));
+        }
         for (TrainingSession s : sessionRepository
                 .findByPtProfile_IdInAndSessionDateBetweenAndStatusIn(ptIds, from, to, HOLDING)) {
             if (s.getPtSlotStart() == null || s.getPtSlotEnd() == null || s.getPtProfile() == null) {

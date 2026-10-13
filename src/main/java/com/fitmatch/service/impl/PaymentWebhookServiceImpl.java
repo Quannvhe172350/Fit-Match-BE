@@ -44,6 +44,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     private final com.fitmatch.service.support.TicketPaymentHandler ticketPaymentHandler;
     private final WithdrawalService withdrawalService;
     private final TransactionTemplate transactionTemplate;
+    private final com.fitmatch.service.SessionPtAddonService addonService;
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
 
     @Override
@@ -60,7 +61,9 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
             // các item đã khớp; item lỗi chưa lưu PaymentTransaction nên lần
             // webhook retry sau vẫn xử lý lại được (idempotency theo external_id).
             try {
-                Boolean confirmed = transactionTemplate.execute(status -> processItem(item));
+                TransactionTemplate currentReads = new TransactionTemplate(transactionTemplate.getTransactionManager());
+                currentReads.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+                Boolean confirmed = currentReads.execute(status -> processItem(item));
                 if (Boolean.TRUE.equals(confirmed)) {
                     matched++;
                 }
@@ -132,7 +135,15 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         order.setPaidAt(LocalDateTime.now());
         paymentOrderRepository.save(order);
 
-        if (order.getTicket().getStatus() == com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT) {
+        if (order.getPtAddon() != null) {
+            if (!addonService.applyPaid(order)) {
+                var txn = paymentTransactionRepository.findByExternalId(item.getId()).orElseThrow();
+                txn.setReconStatus(ReconStatus.NEEDS_REVIEW);
+                txn.setAnomaly(PaymentTxnAnomaly.LATE_ARRIVAL);
+                paymentTransactionRepository.save(txn);
+                return false;
+            }
+        } else if (order.getTicket().getStatus() == com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT) {
             ticketPaymentHandler.onPaymentConfirmed(order.getTicket(), order.getAmount(), "casso");
         }
         return true;
@@ -174,7 +185,8 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     }
 
     private void notifyPaymentFailed(PaymentOrder order, String reason) {
-        notificationDispatcher.ticketPaymentFailed(order.getTicket(), reason);
+        notificationDispatcher.ticketPaymentFailed(order.getTicket() != null ? order.getTicket()
+                : order.getPtAddon().getSession().getTicket(), reason);
     }
 
     // ------------------------------------------------------------------
