@@ -73,7 +73,7 @@ public class SessionPtCancellationServiceImpl implements SessionPtCancellationSe
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public SessionPtCancellationDto refund(String customerUsername, Long sessionId) {
         TrainingSession session = sessionRepository
                 .findByIdAndTicket_Customer_Username(sessionId, customerUsername)
@@ -107,7 +107,7 @@ public class SessionPtCancellationServiceImpl implements SessionPtCancellationSe
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public int autoResolveDueCancellations() {
         // Tới ngày tập mà khách chưa quyết thì hệ thống hoàn thay. Khách không
         // được thiệt chỉ vì quên thao tác, và buổi không được đi vào DONE trong

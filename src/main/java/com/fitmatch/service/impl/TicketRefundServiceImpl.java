@@ -169,7 +169,7 @@ public class TicketRefundServiceImpl implements TicketRefundService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public RefundResponse approve(Long refundRequestId, ApproveTicketRefundRequest req,
                                   String actorUsername) {
         RefundRequest request = requirePending(refundRequestId);

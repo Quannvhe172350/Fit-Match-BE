@@ -22,6 +22,7 @@ public class SessionPtAddonService {
     private final TrainingSessionRepository sessions;
     private final TicketRepository tickets;
     private final PaymentOrderRepository orders;
+    private final PaymentTransactionRepository transactions;
     private final PtProfileRepository pts;
     private final PtSlotValidator slots;
     private final VietQrFactory qr;
@@ -34,7 +35,8 @@ public class SessionPtAddonService {
     public record Quote(BigDecimal amount, LocalDateTime cutoff, int holdMinutes) {}
     public record RefundPreview(BigDecimal paid, BigDecimal full, BigDecimal partial, BigDecimal retained) {}
     public record Response(Long id, Long sessionId, PtAddonStatus status, BigDecimal amount,
-                           BigDecimal refundedAmount, LocalDateTime holdExpiresAt, PaymentOrderResponse paymentOrder) {}
+                           BigDecimal refundedAmount, LocalDateTime holdExpiresAt, PaymentOrderResponse paymentOrder,
+                           boolean paymentNeedsReview) {}
 
     private static LocalDateTime now() { return LocalDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")); }
     private BusinessException invalid(String reason) { return new BusinessException(ErrorCode.INVALID_STATE, reason); }
@@ -144,10 +146,7 @@ public class SessionPtAddonService {
     }
     public List<Response> list(String username, Long sessionId) {
         owned(username, sessionId);
-        var pending = addons.findBySession_IdAndStatus(sessionId, PtAddonStatus.PENDING_PAYMENT);
-        var all = new ArrayList<>(pending);
-        all.addAll(addons.findBySession_IdAndStatus(sessionId, PtAddonStatus.APPLIED));
-        return all.stream().map(this::response).toList();
+        return addons.findBySession_IdOrderByIdDesc(sessionId).stream().map(this::response).toList();
     }
     public Response get(String username, Long id) {
         var addon = require(id);
@@ -182,6 +181,9 @@ public class SessionPtAddonService {
             session.setPtProfile(addon.getPtProfile());
             session.setPtSlotStart(slot.startTime()); session.setPtSlotEnd(slot.endTime());
             session.setPtAddonPaid(true);
+            // Additional paid funds must invalidate stale settlement/expiry transactions,
+            // even when settlementStatus was already HELD before this payment.
+            entityManager.lock(session.getTicket(), LockModeType.PESSIMISTIC_FORCE_INCREMENT);
             wallet.getOrCreate(session.getTicket().getGymProfile());
             wallet.holdForTicket(session.getTicket().getGymProfile().getId(), session.getTicket().getId(), addon.getAmount());
             session.getTicket().setSettlementStatus(SettlementStatus.HELD);
@@ -256,7 +258,9 @@ public class SessionPtAddonService {
         });
     }
     private Response response(SessionPtAddon addon) {
+        PaymentOrder order = orders.findByPtAddon_Id(addon.getId()).orElse(null);
         return new Response(addon.getId(), addon.getSession().getId(), addon.getStatus(), addon.getAmount(),
-                addon.getRefundedAmount(), addon.getHoldExpiresAt(), orders.findByPtAddon_Id(addon.getId()).map(PaymentOrderResponse::of).orElse(null));
+                addon.getRefundedAmount(), addon.getHoldExpiresAt(), order == null ? null : PaymentOrderResponse.of(order),
+                order != null && transactions.existsByPaymentOrder_IdAndReconStatus(order.getId(), ReconStatus.NEEDS_REVIEW));
     }
 }

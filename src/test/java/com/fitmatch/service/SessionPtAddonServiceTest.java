@@ -24,6 +24,7 @@ class SessionPtAddonServiceTest {
     @Mock TrainingSessionRepository sessions;
     @Mock TicketRepository tickets;
     @Mock PaymentOrderRepository orders;
+    @Mock PaymentTransactionRepository transactions;
     @Mock PtProfileRepository pts;
     @Mock PtSlotValidator slots;
     @Mock VietQrFactory qr;
@@ -120,5 +121,15 @@ class SessionPtAddonServiceTest {
     @Test void foreignCustomerCannotAccessAddon() {
         assertThatThrownBy(() -> service.get("another",30L)).isInstanceOf(com.fitmatch.exception.ResourceNotFoundException.class);
         verifyNoInteractions(wallet);
+    }
+    @Test void expiredPaymentStillAppearsWhileFinanceNeedsToReconcileIt() {
+        addon.setStatus(PtAddonStatus.EXPIRED);
+        when(addons.findBySession_IdOrderByIdDesc(20L)).thenReturn(List.of(addon));
+        when(orders.findByPtAddon_Id(30L)).thenReturn(Optional.of(PaymentOrder.builder()
+                .id(40L).ptAddon(addon).amount(addon.getAmount()).status(PaymentStatus.EXPIRED).build()));
+        when(transactions.existsByPaymentOrder_IdAndReconStatus(40L,ReconStatus.NEEDS_REVIEW)).thenReturn(true);
+        assertThat(service.list("customer",20L).getFirst().paymentNeedsReview()).isTrue();
+        assertThat(session.getStatus()).isEqualTo(SessionStatus.SCHEDULED);
+        assertThat(session.getPtProfile()).isNull();
     }
 }

@@ -10,6 +10,7 @@ import java.util.*;
 
 public interface SessionPtAddonRepository extends JpaRepository<SessionPtAddon, Long> {
     Optional<SessionPtAddon> findBySession_IdAndIdempotencyKey(Long sessionId, String key);
+    List<SessionPtAddon> findBySession_IdOrderByIdDesc(Long sessionId);
     List<SessionPtAddon> findBySession_IdAndStatus(Long sessionId, PtAddonStatus status);
     List<SessionPtAddon> findBySession_Ticket_IdAndStatus(Long ticketId, PtAddonStatus status);
     List<SessionPtAddon> findByPtProfile_IdInAndSessionDateBetweenAndStatusAndHoldExpiresAtAfter(

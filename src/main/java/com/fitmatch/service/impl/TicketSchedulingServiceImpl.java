@@ -320,7 +320,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public com.fitmatch.dto.ticket.SessionCancellationQuote cancel(String customerUsername,
                                                                     Long sessionId, String reason) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
