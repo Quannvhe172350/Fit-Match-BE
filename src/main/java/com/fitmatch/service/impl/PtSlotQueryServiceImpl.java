@@ -220,12 +220,13 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
         }
         for (TrainingSession s : sessionRepository
                 .findByPtProfile_IdInAndSessionDateBetweenAndStatusIn(ptIds, from, to, HOLDING)) {
-            if (s.getPtSlotStart() == null || s.getPtSlotEnd() == null || s.getPtProfile() == null) {
+            if (s.getPtProfile() == null) {
                 continue;
             }
             byPtDate.computeIfAbsent(key(s.getPtProfile().getId(), s.getSessionDate(), null),
                             x -> new ArrayList<>())
-                    .add(new Busy(s.getPtSlotStart(), s.getPtSlotEnd()));
+                    .add(new Busy(s.getPtSlotStart() == null ? LocalTime.MIN : s.getPtSlotStart(),
+                            s.getPtSlotStart() == null || s.getPtSlotEnd() == null ? LocalTime.MAX : s.getPtSlotEnd()));
         }
         return byPtDate;
     }

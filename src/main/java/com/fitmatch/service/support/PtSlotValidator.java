@@ -196,8 +196,7 @@ public class PtSlotValidator {
         return trainingSessionRepository
                 .findByPtProfile_IdAndSessionDateAndStatusIn(ptId, date, HOLDING_STATUSES).stream()
                 .filter(s -> excludeSessionId == null || !excludeSessionId.equals(s.getId()))
-                .filter(s -> s.getPtSlotStart() != null)
-                .anyMatch(s -> blocks(slot.startTime(), slot.endTime(),
+                .anyMatch(s -> s.getPtSlotStart() == null || blocks(slot.startTime(), slot.endTime(),
                         s.getPtSlotStart(), s.getPtSlotEnd()));
     }
 
@@ -207,13 +206,13 @@ public class PtSlotValidator {
      *
      * <p>{@code otherEnd} null là dữ liệu hỏng — không bao giờ xảy ra ở đường ghi
      * bình thường vì {@code applyPt} luôn đặt cả hai mốc. Khi gặp thì CHẶN dựa
-     * trên mỗi giờ bắt đầu, không phải bỏ qua: một dòng thiếu dữ liệu mà được
+     * từ giờ bắt đầu tới hết ngày, không phải bỏ qua: một dòng thiếu dữ liệu mà được
      * coi như chỗ trống thì lỗi dữ liệu biến thành lỗi đặt trùng, và PT là người
      * lãnh hậu quả.
      */
     private boolean blocks(LocalTime start, LocalTime end, LocalTime otherStart, LocalTime otherEnd) {
         if (otherEnd == null) {
-            return !otherStart.isBefore(start) && otherStart.isBefore(end);
+            return otherStart.isBefore(end);
         }
         return slotResolver.overlaps(start, end, otherStart, otherEnd);
     }
@@ -226,10 +225,9 @@ public class PtSlotValidator {
         return trainingSessionRepository
                 .findByPtProfile_IdAndSessionDateAndStatusIn(ptId, date, HOLDING_STATUSES).stream()
                 .filter(s -> excludeSessionId == null || !excludeSessionId.equals(s.getId()))
-                .filter(s -> s.getPtSlotStart() != null)
-                .anyMatch(s -> s.getPtSlotEnd() == null
-                        ? slotStart.equals(s.getPtSlotStart())
+                .anyMatch(s -> s.getPtSlotStart() == null || (s.getPtSlotEnd() == null
+                        ? !slotStart.isBefore(s.getPtSlotStart())
                         : !slotStart.isBefore(s.getPtSlotStart())
-                                && slotStart.isBefore(s.getPtSlotEnd()));
+                                && slotStart.isBefore(s.getPtSlotEnd())));
     }
 }

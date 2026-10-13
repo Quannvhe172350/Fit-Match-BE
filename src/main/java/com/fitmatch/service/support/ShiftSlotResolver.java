@@ -41,7 +41,8 @@ public class ShiftSlotResolver {
         List<Slot> slots = new ArrayList<>();
         int minutes = slotMinutes(shift);
         LocalTime cursor = shift.getStartTime();
-        while (!cursor.plusMinutes(minutes).isAfter(shift.getEndTime())) {
+        while (cursor.isBefore(shift.getEndTime())
+                && Duration.between(cursor, shift.getEndTime()).toMinutes() >= minutes) {
             LocalTime end = cursor.plusMinutes(minutes);
             slots.add(new Slot(shift, cursor, end));
             cursor = end;
@@ -126,7 +127,7 @@ public class ShiftSlotResolver {
      * null nếu {@code slotStart} không nằm đúng lưới slot của ca.
      */
     public LocalTime slotEndOrNull(GymShift shift, LocalTime slotStart) {
-        if (slotStart.isBefore(shift.getStartTime())) {
+        if (slotStart.isBefore(shift.getStartTime()) || !slotStart.isBefore(shift.getEndTime())) {
             return null;
         }
         int minutes = slotMinutes(shift);
@@ -134,6 +135,7 @@ public class ShiftSlotResolver {
         if (offset % minutes != 0) {
             return null;
         }
+        if (Duration.between(slotStart, shift.getEndTime()).toMinutes() < minutes) return null;
         LocalTime end = slotStart.plusMinutes(minutes);
         return end.isAfter(shift.getEndTime()) ? null : end;
     }

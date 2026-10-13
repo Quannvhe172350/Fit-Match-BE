@@ -93,6 +93,23 @@ class PtSlotValidatorTest {
 
     // ---------- V93: độ dài buổi ghi trên vé ----------
 
+    @Test
+    void missingEndBlocksLaterStartsRatherThanAdvertisingThemAsFree() {
+        when(trainingSessionRepository.findByPtProfile_IdAndSessionDateAndStatusIn(anyLong(), any(), any()))
+                .thenReturn(List.of(TrainingSession.builder().id(90L).ptSlotStart(LocalTime.of(17,0)).build()));
+        assertThatThrownBy(() -> validator.resolveSlot(PT_ID, BRANCH_ID, DATE, START, null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("đã có người đặt");
+        assertThat(validator.isTaken(PT_ID, DATE, START, null)).isTrue();
+    }
+
+    @Test
+    void missingStartDoesNotReleaseAnExistingPtBooking() {
+        when(trainingSessionRepository.findByPtProfile_IdAndSessionDateAndStatusIn(anyLong(), any(), any()))
+                .thenReturn(List.of(TrainingSession.builder().id(90L).build()));
+        assertThatThrownBy(() -> validator.resolveSlot(PT_ID, BRANCH_ID, DATE, START, null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("đã có người đặt");
+    }
+
     /**
      * Vé 90 phút mà ca chỉ có slot 60 phút -> từ chối: 90 không ghép được từ các
      * slot 60 (một slot thiếu, hai slot thừa). Không có ràng buộc này thì con số
@@ -379,7 +396,8 @@ class PtSlotValidatorTest {
     void otherSlotSameDay_doesNotBlock() {
         when(trainingSessionRepository.findByPtProfile_IdAndSessionDateAndStatusIn(anyLong(), any(), any()))
                 .thenReturn(List.of(TrainingSession.builder()
-                        .id(99L).ptSlotStart(LocalTime.of(6, 0)).status(SessionStatus.SCHEDULED).build()));
+                        .id(99L).ptSlotStart(LocalTime.of(6, 0)).ptSlotEnd(LocalTime.of(7, 0))
+                        .status(SessionStatus.SCHEDULED).build()));
 
         assertThat(validator.resolveSlot(PT_ID, BRANCH_ID, DATE, START, null)).isNotNull();
     }

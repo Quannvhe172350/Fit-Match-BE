@@ -68,8 +68,8 @@ public class PtScheduleService {
             for (var shift:work) for (var slot:resolver.slotsOf(shift)) {
                 String status="FREE";
                 if (pt.getStatus()!=PtStatus.ACTIVE || !day.atTime(slot.start()).isAfter(now)) status="UNAVAILABLE";
-                if (booked.stream().filter(s -> s.getSessionDate().equals(day)).anyMatch(s -> s.getPtSlotStart()!=null
-                        && resolver.overlaps(slot.start(),slot.end(),s.getPtSlotStart(),s.getPtSlotEnd()==null?LocalTime.MAX:s.getPtSlotEnd()))) status="BUSY";
+                if (booked.stream().filter(s -> s.getSessionDate().equals(day)).anyMatch(s -> s.getPtSlotStart()==null
+                        || resolver.overlaps(slot.start(),slot.end(),s.getPtSlotStart(),s.getPtSlotEnd()==null?LocalTime.MAX:s.getPtSlotEnd()))) status="BUSY";
                 if (held.stream().filter(a -> a.getSessionDate().equals(day)).anyMatch(a -> resolver.overlaps(slot.start(),slot.end(),a.getSlotStart(),a.getSlotEnd()))) status="HELD";
                 if (resolver.anyLeaveCovers(approved,day,slot.start(),slot.end(),shift)) status="LEAVE";
                 result.put(slot.start()+"|"+slot.end(),new Slot(slot.start(),slot.end(),status));
