@@ -22,6 +22,10 @@ public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecif
 
     Optional<Ticket> findByIdAndCustomer_Username(Long id, String username);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from Ticket t where t.id = :id and t.customer.username = :username")
+    Optional<Ticket> lockOwned(@Param("id") Long id, @Param("username") String username);
+
     Optional<Ticket> findByIdAndGymProfile_User_Username(Long id, String username);
 
     Page<Ticket> findByCustomer_Username(String username, Pageable pageable);

@@ -269,7 +269,7 @@ class SessionSchedulingValidatorTest {
     void ticketExpiresAtInThePast_flaggedEvenWhenStatusStillActive() {
         alreadyBooked(0);
         Ticket t = ticket(TicketKind.DAY, 1, TicketStatus.ACTIVE);
-        t.setExpiresAt(LocalDateTime.now().minusDays(1));
+        t.setExpiresAt(TODAY.atStartOfDay().minusDays(1));
 
         assertThatThrownBy(() -> validator.assertSchedulable(t, List.of(TODAY.plusDays(1)), TODAY))
                 .isInstanceOf(BusinessException.class)

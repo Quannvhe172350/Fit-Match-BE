@@ -37,6 +37,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -201,19 +202,19 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtLeaveRequestResponse approve(String gymUsername, Long requestId) {
         PtLeaveRequest leave = requirePendingOfGym(gymUsername, requestId);
+        ptProfileRepository.lockById(leave.getPtProfile().getId())
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", leave.getPtProfile().getId()));
 
         leave.setStatus(LeaveStatus.APPROVED);
         leave.setReviewedBy(gymUsername);
         leave.setReviewedAt(LocalDateTime.now());
         leaveRepository.saveAndFlush(leave);
 
-        // Đọc buổi vướng SAU KHI ghi APPROVED (edge case §7.9b): lượt đặt lọt
-        // vào giữa hai thao tác vẫn bị bắt ở đây, vì PtSlotValidator của nó
-        // hoặc chạy trước khi đơn được duyệt (rồi bị lần đọc này bắt), hoặc
-        // chạy sau (và tự bị đơn APPROVED từ chối).
+        // The same PT lock as booking serializes approval with slot validation.
+        // READ_COMMITTED sees bookings committed before this lock was acquired.
         List<TrainingSession> affected = affectedSessions(leave);
         for (TrainingSession session : affected) {
             detachPtAndAskCustomer(leave, session);

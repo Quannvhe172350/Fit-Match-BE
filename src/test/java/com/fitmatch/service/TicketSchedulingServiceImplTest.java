@@ -110,6 +110,7 @@ class TicketSchedulingServiceImplTest {
                 .build();
         when(ticketRepository.findByIdAndCustomer_Username(TICKET_ID, USERNAME))
                 .thenReturn(Optional.of(t));
+        when(ticketRepository.lockOwned(TICKET_ID, USERNAME)).thenReturn(Optional.of(t));
         return t;
     }
 
@@ -220,6 +221,29 @@ class TicketSchedulingServiceImplTest {
     // ---------- dời ngày ----------
 
     @Test
+    void schedule_retainsCancelledDayIndicesAndMapsPtToRequestedDay() {
+        ticket(TicketKind.DAY, 1, true);
+        when(sessionRepository.maxDayIndex(TICKET_ID)).thenReturn(1);
+
+        service.schedule(USERNAME, TICKET_ID, ScheduleTicketRequest.builder()
+                .date(LocalDate.now().plusDays(2)).ptId(PT_ID).slotStart(SLOT).build());
+
+        ArgumentCaptor<TrainingSession> captor = ArgumentCaptor.forClass(TrainingSession.class);
+        verify(sessionRepository).save(captor.capture());
+        assertThat(captor.getValue().getDayIndex()).isEqualTo(2);
+        assertThat(captor.getValue().getPtProfile().getId()).isEqualTo(PT_ID);
+    }
+
+    @Test
+    void schedule_otherCustomersTicketIsRejectedBeforeCreatingSessions() {
+        when(ticketRepository.lockOwned(TICKET_ID, USERNAME)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.schedule(USERNAME, TICKET_ID,
+                ScheduleTicketRequest.builder().date(LocalDate.now().plusDays(2)).build()))
+                .isInstanceOf(com.fitmatch.exception.ResourceNotFoundException.class);
+        verify(sessionRepository, never()).save(any());
+    }
+
+    @Test
     void updateDate_movesSessionAndRecordsHistory() {
         Ticket t = ticket(TicketKind.DAY, 1, false);
         TrainingSession s = session(t, LocalDate.now().plusDays(3), null);
@@ -241,6 +265,11 @@ class TicketSchedulingServiceImplTest {
         LocalDate newDate = LocalDate.now().plusDays(6);
 
         service.updateDate(USERNAME, 500L, newDate);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(ptProfileRepository, ptSlotValidator);
+        order.verify(ptProfileRepository).lockById(PT_ID);
+        order.verify(ptSlotValidator).resolveSlot(PT_ID, branch.getId(), newDate, SLOT, 500L,
+                t.getMinutesPerDay());
 
         verify(ptSlotValidator).resolveSlot(PT_ID, branch.getId(), newDate, SLOT, 500L,
                 t.getMinutesPerDay());

@@ -29,6 +29,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
@@ -68,9 +69,11 @@ public class PtShiftRosterServiceImpl implements PtShiftRosterService {
     private final ShiftConflictFinder conflictFinder;
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtShiftAssignResponse assign(String gymUsername, Long ptId, PtShiftAssignRequest request) {
         PtProfile pt = requireOwnedPt(gymUsername, ptId);
+        ptProfileRepository.lockById(ptId)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
         GymShift shift = shiftRepository
                 .findByIdAndGymBranch_GymProfile_User_Username(request.getShiftId(), gymUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Gym shift", request.getShiftId()));
@@ -160,9 +163,11 @@ public class PtShiftRosterServiceImpl implements PtShiftRosterService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void unassign(String gymUsername, Long ptId, Long assignmentId) {
         requireOwnedPt(gymUsername, ptId);
+        ptProfileRepository.lockById(ptId)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
         PtShiftAssignment assignment = assignmentRepository
                 .findByIdAndPtProfile_GymProfile_User_Username(assignmentId, gymUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("PT shift assignment", assignmentId));

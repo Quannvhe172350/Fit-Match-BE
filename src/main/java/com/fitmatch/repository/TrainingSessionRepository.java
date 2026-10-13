@@ -17,6 +17,9 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
 
     List<TrainingSession> findByTicket_IdOrderByDayIndexAsc(Long ticketId);
 
+    @Query("select coalesce(max(s.dayIndex), 0) from TrainingSession s where s.ticket.id = :ticketId")
+    int maxDayIndex(@Param("ticketId") Long ticketId);
+
     /**
      * V94: một vé đã có buổi nào ở đúng ngày này chưa (bỏ qua chính buổi đang
      * sửa). Dùng khi dời ngày của vé GÓI — hai ngày của cùng một vé rơi vào một

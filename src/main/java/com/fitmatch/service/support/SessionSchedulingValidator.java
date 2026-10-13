@@ -80,7 +80,7 @@ public class SessionSchedulingValidator {
     /** Bản đầy đủ: cần cả GIỜ vì đặt cho hôm nay phải trước giờ đóng cửa. */
     public void assertSchedulable(Ticket ticket, List<LocalDate> dates, LocalDateTime now) {
         LocalDate today = now.toLocalDate();
-        List<String> reasons = new ArrayList<>(ticketIssues(ticket, today));
+        List<String> reasons = new ArrayList<>(ticketIssues(ticket, now));
 
         if (dates == null || dates.isEmpty()) {
             reasons.add("Vui lòng chọn ít nhất một ngày tập");
@@ -156,7 +156,7 @@ public class SessionSchedulingValidator {
     public void assertReschedulable(Ticket ticket, TrainingSession session,
                                     LocalDate newDate, LocalDateTime now) {
         LocalDate today = now.toLocalDate();
-        List<String> reasons = new ArrayList<>(ticketIssues(ticket, today));
+        List<String> reasons = new ArrayList<>(ticketIssues(ticket, now));
 
         if (ticket.getKind() == TicketKind.PACKAGE && !newDate.equals(session.getSessionDate())) {
             reasons.add("Vé nhiều ngày chỉ đổi được khung giờ trong ngày "
@@ -218,12 +218,12 @@ public class SessionSchedulingValidator {
     }
 
     /** Điều kiện chung: vé dùng được và phòng gym còn nhận khách. */
-    private List<String> ticketIssues(Ticket ticket, LocalDate today) {
+    private List<String> ticketIssues(Ticket ticket, LocalDateTime now) {
         List<String> reasons = new ArrayList<>();
         if (ticket.getStatus() != TicketStatus.ACTIVE) {
             reasons.add("Vé không ở trạng thái sử dụng được (hiện: " + ticket.getStatus() + ")");
         }
-        if (ticket.getExpiresAt() != null && ticket.getExpiresAt().isBefore(LocalDateTime.now())) {
+        if (ticket.getExpiresAt() != null && ticket.getExpiresAt().isBefore(now)) {
             reasons.add("Vé đã hết hạn ngày " + ticket.getExpiresAt().toLocalDate());
         }
         if (ticket.getGymProfile().getVerificationStatus() != VerificationStatus.APPROVED

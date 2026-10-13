@@ -26,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -54,9 +55,10 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     private final com.fitmatch.service.WalletService walletService;
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketResponse schedule(String customerUsername, Long ticketId, ScheduleTicketRequest request) {
-        Ticket ticket = requireOwnedTicket(customerUsername, ticketId);
+        Ticket ticket = ticketRepository.lockOwned(ticketId, customerUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket", ticketId));
         List<LocalDate> dates = resolveDates(ticket, request);
         schedulingValidator.assertSchedulable(ticket, dates);
 
@@ -64,13 +66,16 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
 
         // day_index tiếp tục từ những ngày đã đặt trước đó (vé DAY chỉ có 1 ngày,
         // nhưng vé gói huỷ dở rồi đặt lại vẫn phải tránh đụng unique key).
-        int nextIndex = (int) sessionRepository.countByTicket_IdAndStatusNot(ticketId, SessionStatus.CANCELLED) + 1;
+        int nextIndex = sessionRepository.maxDayIndex(ticketId) + 1;
+
+        ptByDay.values().stream().map(ScheduleTicketRequest.DayPt::getPtId)
+                .filter(java.util.Objects::nonNull).distinct().sorted().forEach(this::lockPt);
 
         List<TrainingSession> created = new ArrayList<>();
         for (int i = 0; i < dates.size(); i++) {
             LocalDate date = dates.get(i);
             int dayIndex = nextIndex + i;
-            ScheduleTicketRequest.DayPt pt = ptByDay.get(dayIndex);
+            ScheduleTicketRequest.DayPt pt = ptByDay.get(i + 1);
 
             TrainingSession session = TrainingSession.builder()
                     .ticket(ticket)
@@ -114,7 +119,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
         Ticket ticket = session.getTicket();
@@ -129,6 +134,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         // Giờ kết thúc lấy lại từ ca của ngày mới vì hai ngày có thể thuộc hai ca
         // với slotMinutes khác nhau.
         if (session.getPtProfile() != null) {
+            lockPt(session.getPtProfile().getId());
             PtSlotValidator.ResolvedSlot slot = ptSlotValidator.resolveSlot(
                     session.getPtProfile().getId(), ticket.getGymBranch().getId(),
                     date, session.getPtSlotStart(), session.getId(),
@@ -149,7 +155,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TrainingSessionResponse setPt(String customerUsername, Long sessionId,
                                          UpdateSessionPtRequest request) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
@@ -279,8 +285,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
          * thành một thao tác nguyên tử trên từng PT. Khoá theo PT chứ không theo
          * bảng — hai khách đặt hai PT khác nhau vẫn chạy song song bình thường.
          */
-        ptProfileRepository.lockById(ptId)
-                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
+        lockPt(ptId);
 
         PtSlotValidator.ResolvedSlot slot = ptSlotValidator.resolveSlot(
                 ptId, ticket.getGymBranch().getId(), date, slotStart, session.getId(),
@@ -421,9 +426,9 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         }
     }
 
-    private Ticket requireOwnedTicket(String customerUsername, Long ticketId) {
-        return ticketRepository.findByIdAndCustomer_Username(ticketId, customerUsername)
-                .orElseThrow(() -> new ResourceNotFoundException("Ticket", ticketId));
+    private void lockPt(Long ptId) {
+        ptProfileRepository.lockById(ptId)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
     }
 
     private TrainingSession requireOwnedSession(String customerUsername, Long sessionId) {
