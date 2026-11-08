@@ -12,6 +12,7 @@ import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.TicketTypeRepository;
 import com.fitmatch.service.impl.TicketTypeServiceImpl;
 import com.fitmatch.service.support.GymProfileResolver;
+import com.fitmatch.service.support.GymPricingPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -49,6 +50,7 @@ class TicketTypeBranchLinkTest {
     @Mock private TicketTypeRepository ticketTypeRepository;
     @Mock private GymBranchRepository gymBranchRepository;
     @Mock private GymProfileResolver gymProfileResolver;
+    @Mock private GymPricingPolicy gymPricingPolicy;
     @InjectMocks private TicketTypeServiceImpl service;
 
     private GymProfile gym;

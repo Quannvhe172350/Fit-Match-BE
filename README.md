@@ -35,6 +35,16 @@ Xem đầy đủ trong [.env.example](.env.example). Bắt buộc ở prod: `DB_
 
 ## Test
 
+### Giới hạn giá vé và PT
+
+- Admin vào **Dữ liệu hệ thống → Tham số hệ thống** để chỉnh **Giá vé/gói tập tối đa** và **Phụ phí PT tối đa mỗi ngày** (VND, áp dụng chung mọi gym).
+- Migration `V99` thêm hai cấu hình `gym.pricing.max-ticket-price` và `gym.pricing.max-pt-surcharge-per-day`. Mặc định là `9999999999` VND; admin đặt lại mức trần nghiệp vụ sau khi cập nhật.
+- Backend kiểm tra giá khi gym tạo, sửa hoặc đăng bán lại loại vé. Giá vé là giá cả gói; phụ phí PT tính mỗi ngày, không phải tổng phụ phí của gói.
+- Hạ trần không tự đổi giá catalog đã lưu hay giá đã chốt trên vé đã bán. Loại vé có giá vượt trần phải sửa giá trước khi lưu hoặc đăng bán lại.
+- `GET /api/gym/pricing-limits` cho gym đọc hai giới hạn hiện tại; quyền sửa vẫn chỉ dành cho `ADMIN` qua API cấu hình hệ thống.
+
+### Chạy kiểm thử
+
 ```bash
 ./mvnw test                          # unit tests (mock-based)
 # Integration test migration (cần MariaDB thật):

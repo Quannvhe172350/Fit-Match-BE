@@ -16,6 +16,7 @@ import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.TicketTypeRepository;
 import com.fitmatch.service.TicketTypeService;
 import com.fitmatch.service.support.GymProfileResolver;
+import com.fitmatch.service.support.GymPricingPolicy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -38,11 +39,13 @@ public class TicketTypeServiceImpl implements TicketTypeService {
     private final TicketTypeRepository ticketTypeRepository;
     private final GymBranchRepository gymBranchRepository;
     private final GymProfileResolver gymProfileResolver;
+    private final GymPricingPolicy gymPricingPolicy;
 
     @Override
     @Transactional
     public TicketTypeResponse create(String username, TicketTypeRequest request) {
         GymProfile gym = gymProfileResolver.requireApprovedGym(username);
+        gymPricingPolicy.validate(request.getPrice(), request.getPtSurchargePerDay());
         TicketType type = TicketType.builder()
                 .gymProfile(gym)
                 .name(request.getName())
@@ -72,6 +75,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "An ARCHIVED ticket type cannot be edited");
         }
+        gymPricingPolicy.validate(request.getPrice(), request.getPtSurchargePerDay());
         type.setName(request.getName());
         type.setDescription(request.getDescription());
         type.setKind(request.getKind());
@@ -103,6 +107,9 @@ public class TicketTypeServiceImpl implements TicketTypeService {
         if (type.getStatus() == CatalogStatus.ARCHIVED) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "An ARCHIVED ticket type cannot change status");
+        }
+        if (status == CatalogStatus.PUBLISHED) {
+            gymPricingPolicy.validate(type.getPrice(), type.getPtSurchargePerDay());
         }
         type.setStatus(status);
         type.setActive(status == CatalogStatus.PUBLISHED);
