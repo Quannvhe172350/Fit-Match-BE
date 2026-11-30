@@ -1,6 +1,6 @@
 package com.fitmatch.dto.ticket;
 
-import jakarta.validation.constraints.NotBlank;
+import com.fitmatch.common.enums.AttendanceStatus;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -19,7 +19,9 @@ import lombok.Setter;
 @AllArgsConstructor
 public class ConfirmPtSessionRequest {
 
-    @NotBlank(message = "evidenceUrl is required")
     @Size(max = 500)
     private String evidenceUrl;
+
+    @Builder.Default
+    private AttendanceStatus status = AttendanceStatus.PRESENT;
 }

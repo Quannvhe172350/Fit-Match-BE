@@ -72,6 +72,9 @@ public class PtShiftRosterServiceImpl implements PtShiftRosterService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtShiftAssignResponse assign(String gymUsername, Long ptId, PtShiftAssignRequest request) {
         PtProfile pt = requireOwnedPt(gymUsername, ptId);
+        if (!pt.hasVerifiedEmail()) {
+            throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED, "PT phải xác minh email trước khi nhận ca.");
+        }
         ptProfileRepository.lockById(ptId)
                 .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
         GymShift shift = shiftRepository
@@ -86,6 +89,9 @@ public class PtShiftRosterServiceImpl implements PtShiftRosterService {
         if (from.datesUntil(to.plusDays(1)).count() > MAX_RANGE_DAYS) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "Khoảng ngày tối đa " + MAX_RANGE_DAYS + " ngày một lượt");
+        }
+        if (!shift.getGymBranch().isActive()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chi nhánh của ca đã ngừng hoạt động");
         }
         if (!shift.isActive()) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
@@ -179,6 +185,9 @@ public class PtShiftRosterServiceImpl implements PtShiftRosterService {
         // PtSlotValidator sẽ từ chối mọi thao tác sau đó trên buổi ấy. Chặn và
         // trả danh sách để Gym xử lý trước, khác hẳn luồng PT xin nghỉ (§4.1)
         // nơi PT bị động nên hệ thống chuyển việc quyết định sang cho khách.
+        if (conflictFinder.hasGroupClassInShift(ptId, assignment.getWorkDate(), assignment.getGymShift())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Không thể gỡ ca đang có lớp nhóm");
+        }
         List<TrainingSession> conflicts = conflictFinder.sessionsInShift(
                 ptId, assignment.getWorkDate(), assignment.getGymShift());
         if (!conflicts.isEmpty()) {

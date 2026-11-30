@@ -41,6 +41,6 @@ public class PtShiftAssignRequest {
     private LocalDate to;
 
     /** Bỏ trống = mọi thứ trong tuần mà ca đó áp dụng. */
-    private List<@Min(value = 1, message = "daysOfWeek must be 1 (Mon) .. 7 (Sun)")
+    private List<@NotNull(message = "daysOfWeek must not contain null") @Min(value = 1, message = "daysOfWeek must be 1 (Mon) .. 7 (Sun)")
             @Max(value = 7, message = "daysOfWeek must be 1 (Mon) .. 7 (Sun)") Integer> daysOfWeek;
 }

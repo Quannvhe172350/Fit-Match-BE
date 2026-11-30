@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -69,6 +70,13 @@ public interface PtShiftAssignmentRepository extends JpaRepository<PtShiftAssign
 
     /** Edge case §7.3/7.4: PT còn ca tương lai không. */
     long countByPtProfile_IdAndActiveTrueAndWorkDateGreaterThanEqual(Long ptProfileId, LocalDate from);
+
+    @Query("""
+            select count(a) from PtShiftAssignment a join a.gymShift s
+            where a.ptProfile.id = :ptId and s.gymBranch.id = :branchId and a.active = true
+              and (a.workDate > :date or (a.workDate = :date and s.endTime > :time))
+            """)
+    long countUnfinishedByPtAndBranch(Long ptId, Long branchId, LocalDate date, LocalTime time);
 
     List<PtShiftAssignment> findByPtProfile_IdAndActiveTrueAndWorkDateGreaterThanEqual(
             Long ptProfileId, LocalDate from);

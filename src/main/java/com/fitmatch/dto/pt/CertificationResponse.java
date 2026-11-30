@@ -1,5 +1,6 @@
 package com.fitmatch.dto.pt;
 
+import com.fitmatch.common.enums.VerificationStatus;
 import com.fitmatch.entity.PtCertification;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,6 +23,7 @@ public class CertificationResponse {
     private LocalDate issueDate;
     private LocalDate expiryDate;
     private String credentialUrl;
+    private VerificationStatus reviewStatus;
 
     public static CertificationResponse of(PtCertification c) {
         return CertificationResponse.builder()
@@ -31,6 +33,15 @@ public class CertificationResponse {
                 .issueDate(c.getIssueDate())
                 .expiryDate(c.getExpiryDate())
                 .credentialUrl(c.getCredentialUrl())
+                .reviewStatus(c.getReviewStatus())
                 .build();
+    }
+
+    public static CertificationResponse publicOf(PtCertification cert) {
+        var result = of(cert);
+        if (result.credentialUrl != null && result.credentialUrl.contains("/api/files/documents/")) {
+            result.credentialUrl = null;
+        }
+        return result;
     }
 }

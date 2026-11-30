@@ -30,6 +30,7 @@ public class GymProfileServiceImpl implements GymProfileService {
     private final GymProfileRepository gymProfileRepository;
     private final GymDocumentRepository gymDocumentRepository;
     private final UserRepository userRepository;
+    private final com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
     private final com.fitmatch.repository.GymBranchRepository gymBranchRepository;
     private final com.fitmatch.service.support.AddressGeocoder addressGeocoder;
 
@@ -258,6 +259,7 @@ public class GymProfileServiceImpl implements GymProfileService {
     public GymDocumentDto addDocument(String username, GymDocumentDto request) {
         GymProfile profile = requireOwnProfile(username);
         assertDocumentsEditable(profile);
+        privateDocuments.requireOwnedAttachment(username, request.getFileUrl());
         GymDocument saved = gymDocumentRepository.save(GymDocument.builder()
                 .gymProfile(profile)
                 .documentType(request.getDocumentType())
@@ -298,11 +300,14 @@ public class GymProfileServiceImpl implements GymProfileService {
                 .collect(java.util.stream.Collectors.toSet());
         List<GymDocument> toSave = request.getDocuments().stream()
                 .filter(d -> !existingUrls.contains(d.getFileUrl()))
-                .map(d -> GymDocument.builder()
-                        .gymProfile(profile)
-                        .documentType(d.getDocumentType())
-                        .fileUrl(d.getFileUrl())
-                        .build())
+                .map(document -> {
+                    privateDocuments.requireOwnedAttachment(profile.getUser().getUsername(), document.getFileUrl());
+                    return GymDocument.builder()
+                            .gymProfile(profile)
+                            .documentType(document.getDocumentType())
+                            .fileUrl(document.getFileUrl())
+                            .build();
+                })
                 .toList();
         List<GymDocument> result = new java.util.ArrayList<>(existing);
         if (!toSave.isEmpty()) {

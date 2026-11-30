@@ -34,5 +34,5 @@ public class TicketReviewRequest {
 
     /** Ảnh đính kèm — id từ POST /api/media/upload (entityType=REVIEW). */
     @Size(max = 10, message = "at most 10 images per review")
-    private List<Long> mediaIds;
+    private List<@NotNull @jakarta.validation.constraints.Positive Long> mediaIds;
 }

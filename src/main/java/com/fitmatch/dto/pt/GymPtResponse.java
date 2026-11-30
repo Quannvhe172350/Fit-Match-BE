@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -23,6 +24,7 @@ public class GymPtResponse {
     private Long id;
     private String username;
     private String email;
+    private boolean emailVerified;
     /** Liên hệ của PT (User.phone) — Gym sửa được qua UpdateGymPtRequest. */
     private String phone;
     private String displayName;
@@ -30,6 +32,7 @@ public class GymPtResponse {
     private String specialization;
     private String serviceArea;
     private Integer experienceYears;
+    private LocalDate birthDate;
     /** Ảnh đại diện hồ sơ PT (media TRAINER/AVATAR) — xem PtPublicProfileResponse. */
     private String avatarUrl;
     private PtStatus status;
@@ -62,12 +65,14 @@ public class GymPtResponse {
                 .id(p.getId())
                 .username(p.getUser() != null ? p.getUser().getUsername() : null)
                 .email(p.getUser() != null ? p.getUser().getEmail() : null)
+                .emailVerified(p.getUser() != null && p.getUser().isEmailVerified())
                 .phone(p.getUser() != null ? p.getUser().getPhone() : null)
                 .displayName(p.getDisplayName())
                 .bio(p.getBio())
                 .specialization(p.getSpecialization())
                 .serviceArea(p.getServiceArea())
                 .experienceYears(p.getExperienceYears())
+                .birthDate(p.getBirthDate())
                 .status(p.getStatus())
                 .suspensionReason(p.getSuspensionReason())
                 .gymProfileId(p.getGymProfile() != null ? p.getGymProfile().getId() : null)

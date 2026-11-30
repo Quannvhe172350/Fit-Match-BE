@@ -71,8 +71,6 @@ class TicketReviewEligibilityTest {
             if (r.getId() == null) r.setId(1L);
             return r;
         });
-        when(mediaRepository.findByEntityTypeAndEntityIdOrderBySortOrderAscIdAsc(any(), anyLong()))
-                .thenReturn(List.of());
         when(ratingAggregator.forGym(anyLong()))
                 .thenReturn(new RatingAggregator.Rating(java.math.BigDecimal.valueOf(5), 1));
         when(ratingAggregator.forPt(anyLong()))
@@ -161,6 +159,26 @@ class TicketReviewEligibilityTest {
     void ptReview_onScheduledSession_isRejected() {
         Ticket t = ticket(TicketStatus.ACTIVE);
         session(t, SessionStatus.SCHEDULED, PtProfile.builder().id(11L).build());
+
+        assertThatThrownBy(() -> service.reviewPt(USERNAME, SESSION_ID, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("kết thúc");
+    }
+
+    @Test
+    void ptReview_afterCheckout_isAllowedBeforeScheduledCompletion() {
+        var training = session(ticket(TicketStatus.ACTIVE), SessionStatus.SCHEDULED,
+                PtProfile.builder().id(11L).build());
+        training.setCheckedOutAt(java.time.LocalDateTime.now());
+
+        assertThat(service.reviewPt(USERNAME, SESSION_ID, request).getSessionId()).isEqualTo(SESSION_ID);
+    }
+
+    @Test
+    void ptReview_cancelledSessionWithCheckedOutAt_isRejected() {
+        var training = session(ticket(TicketStatus.ACTIVE), SessionStatus.CANCELLED,
+                PtProfile.builder().id(11L).build());
+        training.setCheckedOutAt(java.time.LocalDateTime.now());
 
         assertThatThrownBy(() -> service.reviewPt(USERNAME, SESSION_ID, request))
                 .isInstanceOf(BusinessException.class)

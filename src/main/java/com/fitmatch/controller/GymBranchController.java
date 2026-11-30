@@ -67,6 +67,12 @@ public class GymBranchController {
         return ResponseEntity.ok(ApiResponse.success("Branch deactivated", null));
     }
 
+    @PutMapping("/{id}/reactivate")
+    public ResponseEntity<ApiResponse<BranchResponse>> reactivate(
+            @AuthenticationPrincipal UserDetails userDetails, @PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.success(branchService.reactivate(userDetails.getUsername(), id)));
+    }
+
     @Operation(summary = "UC-52 — Liệt kê chi nhánh", description = "Actor: **Gym Operator**. Trả về chi nhánh của Gym mình.")
     @GetMapping
     public ResponseEntity<ApiResponse<List<BranchResponse>>> list(

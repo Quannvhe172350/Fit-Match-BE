@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class GymProfileServiceImplTest {
+    @Mock private com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
 
     @Mock private GymProfileRepository gymProfileRepository;
     @Mock private GymDocumentRepository gymDocumentRepository;

@@ -1,11 +1,17 @@
 package com.fitmatch.service;
 
+import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.dto.gym.BranchRequest;
 import com.fitmatch.dto.gym.BranchResponse;
+import com.fitmatch.dto.gym.FacilityResponse;
+import com.fitmatch.entity.GymFacility;
 import com.fitmatch.entity.GymBranch;
 import com.fitmatch.entity.GymProfile;
+import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
 import com.fitmatch.repository.GymBranchRepository;
+import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.impl.GymBranchServiceImpl;
 import com.fitmatch.service.support.GymProfileResolver;
 import org.junit.jupiter.api.Test;
@@ -19,6 +25,10 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -26,9 +36,11 @@ class GymBranchServiceImplTest {
 
     @Mock private GymBranchRepository branchRepository;
     @Mock private GymProfileResolver gymProfileResolver;
+    @Mock private TrainingSessionRepository trainingSessionRepository;
     @Mock private com.fitmatch.repository.OperatingHourRepository operatingHourRepository;
     // UC-18 (V55): geocode fail-soft — mock trả null/none nên chi nhánh vẫn lưu bình thường.
     @Mock private com.fitmatch.service.support.AddressGeocoder addressGeocoder;
+    @Mock private com.fitmatch.repository.GroupClassRepository groupClassRepository;
     @InjectMocks private GymBranchServiceImpl service;
 
     @org.junit.jupiter.api.BeforeEach
@@ -60,6 +72,36 @@ class GymBranchServiceImplTest {
     void detail_notOwned_throws() {
         when(branchRepository.findByIdAndGymProfile_User_Username(9L, "ops")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.detail("ops", 9L)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void reactivationRestoresOnlyFacilitiesStillEnabled() {
+        GymBranch closed = GymBranch.builder().id(9L).active(false).build();
+        GymFacility enabled = GymFacility.builder().gymBranch(closed).active(true).build();
+        GymFacility disabled = GymFacility.builder().gymBranch(closed).active(false).build();
+        when(branchRepository.findByIdAndGymProfile_User_Username(9L, "ops")).thenReturn(Optional.of(closed));
+        when(branchRepository.save(closed)).thenReturn(closed);
+
+        assertThat(FacilityResponse.of(enabled).isActive()).isFalse();
+        assertThat(service.reactivate("ops", 9L).isActive()).isTrue();
+        assertThat(FacilityResponse.of(enabled).isActive()).isTrue();
+        assertThat(FacilityResponse.of(disabled).isActive()).isFalse();
+    }
+
+    @Test
+    void reactivationRequiresOwnership() {
+        when(branchRepository.findByIdAndGymProfile_User_Username(9L, "other")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.reactivate("other", 9L)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void capacityRejectsFractionalAndOverflowingJsonNumbers() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertThat(mapper.readValue("{\"capacity\":17}", BranchRequest.class).getCapacity()).isEqualTo(17);
+        assertThatThrownBy(() -> mapper.readValue("{\"capacity\":1.5}", BranchRequest.class))
+                .isInstanceOf(com.fasterxml.jackson.databind.JsonMappingException.class);
+        assertThatThrownBy(() -> mapper.readValue("{\"capacity\":2147483648}", BranchRequest.class))
+                .isInstanceOf(com.fasterxml.jackson.databind.JsonMappingException.class);
     }
 
     // ----- UC-18 (V55): geocoding khi sửa chi nhánh -----
@@ -125,5 +167,58 @@ class GymBranchServiceImplTest {
 
         assertThat(res.getLatitude()).isEqualByComparingTo("21.0290");
         assertThat(res.getLongitude()).isEqualByComparingTo("105.8526");
+    }
+
+    @Test
+    void deactivate_blockedByScheduledSessions() {
+        GymBranch branch = GymBranch.builder().id(9L).active(true).build();
+        when(branchRepository.findByIdAndGymProfile_User_Username(9L, "ops")).thenReturn(Optional.of(branch));
+        when(branchRepository.lockById(9L)).thenReturn(Optional.of(branch));
+        when(trainingSessionRepository
+                .countByGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                        eq(9L), eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(2L);
+
+        assertThatThrownBy(() -> service.deactivate("ops", 9L))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_STATE);
+        assertThat(branch.isActive()).isTrue();
+        verify(branchRepository, never()).save(any());
+    }
+
+    @Test
+    void deactivate_blockedByUnfinishedGroupClass() {
+        GymBranch branch = GymBranch.builder().id(9L).active(true).build();
+        when(branchRepository.findByIdAndGymProfile_User_Username(9L, "ops")).thenReturn(Optional.of(branch));
+        when(branchRepository.lockById(9L)).thenReturn(Optional.of(branch));
+        when(trainingSessionRepository
+                .countByGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                        eq(9L), eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(0L);
+        when(groupClassRepository.hasUnfinishedClasses(isNull(), eq(9L), any(), any())).thenReturn(true);
+
+        assertThatThrownBy(() -> service.deactivate("ops", 9L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("lớp nhóm");
+        assertThat(branch.isActive()).isTrue();
+        verify(branchRepository, never()).save(any());
+    }
+
+    @Test
+    void deactivate_allowedWhenClassesAlreadyEndedAndNoScheduledSessions() {
+        GymBranch branch = GymBranch.builder().id(9L).active(true).build();
+        when(branchRepository.findByIdAndGymProfile_User_Username(9L, "ops")).thenReturn(Optional.of(branch));
+        when(branchRepository.lockById(9L)).thenReturn(Optional.of(branch));
+        when(trainingSessionRepository
+                .countByGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                        eq(9L), eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(0L);
+        when(groupClassRepository.hasUnfinishedClasses(isNull(), eq(9L), any(), any())).thenReturn(false);
+
+        service.deactivate("ops", 9L);
+
+        assertThat(branch.isActive()).isFalse();
+        verify(branchRepository).save(branch);
     }
 }

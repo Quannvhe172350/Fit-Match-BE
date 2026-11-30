@@ -19,8 +19,12 @@ import com.fitmatch.service.AuditService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.util.Locale;
 
 @Slf4j
 @Service
@@ -35,7 +39,17 @@ public class AdminGymVerificationServiceImpl implements AdminGymVerificationServ
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<GymProfileResponse> list(VerificationStatus status, Pageable pageable) {
+    public PageResponse<GymProfileResponse> list(VerificationStatus status, String search, Pageable pageable) {
+        if (StringUtils.hasText(search)) {
+            String term = search.strip().toLowerCase(Locale.ROOT);
+            Specification<GymProfile> matchesSearch = (gym, query, cb) -> cb.or(
+                    cb.gt(cb.locate(cb.lower(gym.get("gymName")), term), 0),
+                    cb.gt(cb.locate(cb.lower(gym.get("user").get("username")), term), 0));
+            if (status != null) {
+                matchesSearch = matchesSearch.and((gym, query, cb) -> cb.equal(gym.get("verificationStatus"), status));
+            }
+            return PageResponse.of(gymProfileRepository.findAll(matchesSearch, pageable), this::toResponse);
+        }
         // Bug S2-07 + Sheet1#14: ép về PENDING khiến admin mở trang xác minh chỉ
         // thấy hồ sơ đang chờ, tưởng "mọi phòng gym đều chưa xác thực" trong khi
         // marketplace hiển thị đúng hồ sơ APPROVED. Không truyền status = KHÔNG lọc.
@@ -55,6 +69,10 @@ public class AdminGymVerificationServiceImpl implements AdminGymVerificationServ
     @Transactional
     public GymProfileResponse approve(Long profileId, String actorUsername) {
         GymProfile profile = requirePending(profileId);
+        if (!StringUtils.hasText(profile.getAddress()) || !StringUtils.hasText(profile.getPhone())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Yêu cầu phòng gym bổ sung địa chỉ và số điện thoại trước khi duyệt hồ sơ.");
+        }
         profile.setVerificationStatus(VerificationStatus.APPROVED);
         profile.setRejectionReason(null);
         profile.setActive(true);

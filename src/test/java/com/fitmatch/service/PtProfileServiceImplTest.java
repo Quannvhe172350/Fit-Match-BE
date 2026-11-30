@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PtProfileServiceImplTest {
+    @Mock private com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
 
     @Mock private PtProfileRepository ptProfileRepository;
     @Mock private PtDocumentRepository ptDocumentRepository;

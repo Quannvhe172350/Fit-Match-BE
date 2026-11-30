@@ -1,7 +1,10 @@
 package com.fitmatch.entity;
 
+import com.fitmatch.common.enums.VerificationStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -53,4 +56,9 @@ public class PtCertification extends BaseEntity {
 
     @Column(name = "credential_url", length = 500)
     private String credentialUrl;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "review_status", nullable = false, length = 20)
+    @Builder.Default
+    private VerificationStatus reviewStatus = VerificationStatus.APPROVED;
 }

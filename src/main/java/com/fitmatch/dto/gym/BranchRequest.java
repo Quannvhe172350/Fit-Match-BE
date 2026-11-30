@@ -1,5 +1,7 @@
 package com.fitmatch.dto.gym;
 
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
@@ -90,4 +92,15 @@ public class BranchRequest {
     /** UC-017: sức chứa tối đa; null = không giới hạn. */
     @Positive(message = "Capacity must be positive")
     private Integer capacity;
+
+    @JsonSetter("capacity")
+    public void readCapacity(JsonNode value) {
+        if (value == null || value.isNull()) {
+            capacity = null;
+        } else if (value.isIntegralNumber() && value.canConvertToInt()) {
+            capacity = value.intValue();
+        } else {
+            throw new IllegalArgumentException("Capacity must be a whole number");
+        }
+    }
 }

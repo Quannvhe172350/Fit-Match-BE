@@ -35,5 +35,5 @@ public class FacilityRequest {
      * vắng mặt trong danh sách sẽ bị xoá hẳn. {@code null} = không đụng tới ảnh,
      * nên client cũ chỉ sửa tên/mô tả vẫn chạy đúng.
      */
-    private java.util.List<Long> mediaIds;
+    private java.util.List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> mediaIds;
 }

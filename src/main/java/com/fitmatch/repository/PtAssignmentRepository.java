@@ -12,7 +12,8 @@ public interface PtAssignmentRepository extends JpaRepository<PtAssignment, Long
 
     List<PtAssignment> findByPtProfile_Id(Long ptProfileId);
 
-    Optional<PtAssignment> findByIdAndPtProfile_GymProfile_User_Username(Long id, String username);
+    Optional<PtAssignment> findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(
+            Long id, Long ptId, String username);
 
     boolean existsByPtProfile_IdAndGymBranch_Id(Long ptId, Long branchId);
 

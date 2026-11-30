@@ -43,7 +43,7 @@ public class FacilityResponse {
                 .description(f.getDescription())
                 .branchId(f.getGymBranch() != null ? f.getGymBranch().getId() : null)
                 .branchName(f.getGymBranch() != null ? f.getGymBranch().getName() : null)
-                .active(f.isActive())
+                .active(f.isActive() && (f.getGymBranch() == null || f.getGymBranch().isActive()))
                 .images(gallery)
                 .imageUrl(coverOf(gallery))
                 .build();

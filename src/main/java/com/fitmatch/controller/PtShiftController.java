@@ -53,6 +53,20 @@ public class PtShiftController {
     private final PtShiftRosterService rosterService;
     private final PtLeaveRequestService leaveRequestService;
     private final PtSessionService ptSessionService;
+    private final com.fitmatch.service.SessionPtCancellationService cancellationService;
+
+    @PostMapping("/sessions/{id}/acknowledge")
+    public ResponseEntity<ApiResponse<TrainingSessionResponse>> acknowledge(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.success(ptSessionService.acknowledge(user.getUsername(), id)));
+    }
+    @PostMapping("/sessions/{id}/cancel")
+    public ResponseEntity<ApiResponse<com.fitmatch.dto.ticket.SessionPtCancellationDto>> cancelSession(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody com.fitmatch.dto.ticket.PtSessionCancellationRequest request) {
+        return ResponseEntity.ok(ApiResponse.success("PT session cancelled; credit restored",
+                cancellationService.cancelByPt(user.getUsername(), id, request)));
+    }
 
     @Operation(summary = "Lịch ca của tôi",
             description = "Actor: **PT**. READ-ONLY — ca do Gym xếp, PT không sửa được. "
@@ -90,8 +104,8 @@ public class PtShiftController {
                     + "KHÔNG tự khoá slot. scope=SHIFT phải kèm shiftIds; scope=TIME_RANGE phải kèm "
                     + "startTime/endTime. "
                     + "Lỗi: 400 dữ liệu không hợp lệ; 409 chồng đơn đang hiệu lực, vượt hạn mức nghỉ "
-                    + "trong tháng do Gym cấu hình, hoặc đơn đè lên buổi đã đặt mà không đủ số giờ "
-                    + "báo trước (Admin cấu hình pt.leave.min-lead-hours).")
+                    + "trong tháng do Gym cấu hình. PT có thể hủy từng buổi qua /sessions/{id}/cancel "
+                    + "để khách nhận thông báo và được trả lại lượt ngay.")
     @PostMapping("/leave-requests")
     public ResponseEntity<ApiResponse<PtLeaveRequestResponse>> submitLeave(
             @AuthenticationPrincipal UserDetails userDetails,
