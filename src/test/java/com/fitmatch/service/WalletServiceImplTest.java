@@ -1,7 +1,10 @@
 package com.fitmatch.service;
 
+import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.WalletOwnerType;
 import com.fitmatch.common.enums.WalletTxnType;
+import com.fitmatch.entity.GymProfile;
+import com.fitmatch.entity.Ticket;
 import com.fitmatch.entity.User;
 import com.fitmatch.entity.Wallet;
 import com.fitmatch.entity.WalletTransaction;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -24,7 +28,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +44,7 @@ class WalletServiceImplTest {
     @Mock private WalletRepository walletRepository;
     @Mock private WalletTransactionRepository walletTransactionRepository;
     @Mock private com.fitmatch.service.support.WalletCreator walletCreator;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private WalletServiceImpl service;
 
     private Wallet wallet;
@@ -295,5 +302,93 @@ class WalletServiceImplTest {
         assertThatThrownBy(() -> service.getOrCreate(gym))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
                 .hasMessageContaining("chk_wallet_single_owner");
+    }
+
+    // ----- Thanh toán bằng ví khách hàng & thứ tự khoá cặp ví -----
+
+    @Test
+    void payForTicketFromCustomerWallet_debitsCustomerAndHoldsOnGym() {
+        GymProfile gym = GymProfile.builder().id(5L).build();
+        User customer = User.builder().id(42L).username("khach").build();
+        Ticket ticket = Ticket.builder().id(77L).gymProfile(gym).customer(customer)
+                .payableAmount(new BigDecimal("250.00")).build();
+        Wallet customerWallet = secondWallet(2L, WalletOwnerType.CUSTOMER);
+        customerWallet.setAvailableBalance(new BigDecimal("400.00"));
+        wallet.setOwnerType(WalletOwnerType.GYM);
+        when(walletRepository.lockByUserId(42L)).thenReturn(Optional.of(customerWallet));
+
+        service.payForTicketFromCustomerWallet(ticket);
+
+        assertThat(customerWallet.getAvailableBalance()).isEqualByComparingTo("150.00");
+        assertThat(wallet.getHeldBalance()).isEqualByComparingTo("250.00");
+        assertThat(allTxns()).extracting(WalletTransaction::getType)
+                .containsExactly(WalletTxnType.TICKET_PAYMENT, WalletTxnType.HOLD);
+        assertThat(allTxns()).allSatisfy(t -> assertThat(t.getTicketId()).isEqualTo(77L));
+    }
+
+    @Test
+    void payForTicketFromCustomerWallet_missingCustomerWallet_throwsInsufficientBalance() {
+        GymProfile gym = GymProfile.builder().id(5L).build();
+        User customer = User.builder().id(42L).username("khach").build();
+        Ticket ticket = Ticket.builder().id(77L).gymProfile(gym).customer(customer)
+                .payableAmount(new BigDecimal("250.00")).build();
+        when(walletRepository.lockByUserId(42L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.payForTicketFromCustomerWallet(ticket))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.INSUFFICIENT_BALANCE);
+        assertThat(wallet.getHeldBalance()).isZero();
+        verify(walletTransactionRepository, never()).save(any());
+    }
+
+    @Test
+    void payForTicketFromCustomerWallet_insufficientAvailableBalance_throwsAndLeavesBalancesUnchanged() {
+        GymProfile gym = GymProfile.builder().id(5L).build();
+        User customer = User.builder().id(42L).username("khach").build();
+        Ticket ticket = Ticket.builder().id(77L).gymProfile(gym).customer(customer)
+                .payableAmount(new BigDecimal("250.00")).build();
+        Wallet customerWallet = secondWallet(2L, WalletOwnerType.CUSTOMER);
+        customerWallet.setAvailableBalance(new BigDecimal("100.00"));
+        when(walletRepository.lockByUserId(42L)).thenReturn(Optional.of(customerWallet));
+
+        assertThatThrownBy(() -> service.payForTicketFromCustomerWallet(ticket))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.INSUFFICIENT_BALANCE);
+        assertThat(customerWallet.getAvailableBalance()).isEqualByComparingTo("100.00");
+        assertThat(wallet.getHeldBalance()).isZero();
+        verify(walletTransactionRepository, never()).save(any());
+    }
+
+    @Test
+    void lockPair_locksLowerWalletIdFirstWhenGymIdIsHigher() {
+        Wallet higherGymWallet = secondWallet(10L, WalletOwnerType.GYM);
+        higherGymWallet.setHeldBalance(new BigDecimal("300.00"));
+        Wallet lowerCustomerWallet = secondWallet(2L, WalletOwnerType.CUSTOMER);
+        User customer = User.builder().id(42L).username("khach").build();
+        when(walletRepository.lockByGymProfileId(5L)).thenReturn(Optional.of(higherGymWallet));
+        when(walletRepository.findByUser_Id(42L)).thenReturn(Optional.of(lowerCustomerWallet));
+
+        service.refundToCustomerForTicket(5L, customer, 10L, new BigDecimal("120.00"));
+
+        InOrder order = inOrder(walletRepository);
+        order.verify(walletRepository).lockById(2L);
+        order.verify(walletRepository).lockById(10L);
+        assertThat(higherGymWallet.getHeldBalance()).isEqualByComparingTo("180.00");
+        assertThat(lowerCustomerWallet.getAvailableBalance()).isEqualByComparingTo("120.00");
+    }
+
+    @Test
+    void lockPair_sameWalletId_throwsValidationError() {
+        wallet.setOwnerType(WalletOwnerType.GYM);
+        wallet.setHeldBalance(new BigDecimal("300.00"));
+        User customer = User.builder().id(42L).username("khach").build();
+        when(walletRepository.findByUser_Id(42L)).thenReturn(Optional.of(wallet));
+
+        assertThatThrownBy(() -> service.refundToCustomerForTicket(5L, customer, 10L, new BigDecimal("50.00")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.VALIDATION_ERROR);
     }
 }

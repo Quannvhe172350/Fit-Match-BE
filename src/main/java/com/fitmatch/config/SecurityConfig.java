@@ -32,6 +32,7 @@ public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
     private final AuthRateLimitFilter authRateLimitFilter;
+    private final com.fitmatch.security.SessionRequestFilter sessionRequestFilter;
     private final RestAuthenticationEntryPoint restAuthenticationEntryPoint;
     private final RestAccessDeniedHandler restAccessDeniedHandler;
 
@@ -79,6 +80,7 @@ public class SecurityConfig {
                                 "/api/auth/login",
                                 "/api/auth/google",
                                 "/api/auth/refresh",
+                                "/api/auth/logout",
                                 "/api/auth/verify-email",
                                 "/api/auth/resend-verification",
                                 "/api/auth/forgot-password",
@@ -118,7 +120,8 @@ public class SecurityConfig {
                         .accessDeniedHandler(restAccessDeniedHandler))
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 // Rate limit các endpoint auth trước khi vào xử lý JWT.
-                .addFilterBefore(authRateLimitFilter, JwtAuthFilter.class);
+                .addFilterBefore(authRateLimitFilter, JwtAuthFilter.class)
+                .addFilterBefore(sessionRequestFilter, AuthRateLimitFilter.class);
 
         return http.build();
     }

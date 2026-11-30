@@ -21,6 +21,8 @@ spring:
   # cấu hình máy chủ. TimeZoneConfig set TimeZone.setDefault tương ứng cho tầng Java.
   jackson:
     time-zone: Asia/Ho_Chi_Minh
+    deserialization:
+      accept-float-as-int: false
   servlet:
     multipart:
       # Hạn mức của tầng servlet, PHẢI lớn hơn app.media.max-image-size-mb — nếu

@@ -57,6 +57,16 @@ public class AdminDisputeController {
         return ResponseEntity.ok(ApiResponse.success(disputeService.detailForModerator(id)));
     }
 
+    @PostMapping("/{id}/request-gym-evidence")
+    public ApiResponse<DisputeResponse> requestGymEvidence(@PathVariable Long id,
+            @Valid @RequestBody(required = false) EvidenceNote request,
+            @AuthenticationPrincipal UserDetails actor) {
+        String note = request == null || request.note() == null ? null : request.note().strip();
+        return ApiResponse.success(disputeService.requestGymEvidence(actor.getUsername(), id, note));
+    }
+
+    public record EvidenceNote(@jakarta.validation.constraints.Size(max = 500) String note) {}
+
     @Operation(summary = "UC-065 — Bằng chứng của tranh chấp (Moderator)")
     @GetMapping("/{id}/evidence")
     public ResponseEntity<ApiResponse<List<DisputeEvidenceResponse>>> evidence(@PathVariable Long id) {

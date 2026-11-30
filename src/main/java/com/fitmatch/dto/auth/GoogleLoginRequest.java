@@ -20,5 +20,6 @@ import lombok.Setter;
 public class GoogleLoginRequest {
 
     @NotBlank(message = "Google ID token is required")
+    @jakarta.validation.constraints.Size(max = 16384)
     private String idToken;
 }

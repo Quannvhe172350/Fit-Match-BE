@@ -18,11 +18,14 @@ import com.fitmatch.repository.PaymentOrderRepository;
 import com.fitmatch.repository.PaymentTransactionRepository;
 import com.fitmatch.service.AuditService;
 import com.fitmatch.service.PaymentReconciliationService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -42,9 +45,11 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
 
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final PaymentOrderRepository paymentOrderRepository;
+    private final com.fitmatch.service.GroupClassService groupClasses;
     private final TicketRepository ticketRepository;
     private final com.fitmatch.service.support.TicketPaymentHandler ticketPaymentHandler;
     private final AuditService auditService;
+    private final EntityManager entityManager;
 
     @Override
     @Transactional(readOnly = true)
@@ -86,7 +91,7 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PaymentTransactionResponse applyToTicket(Long transactionId, Long ticketId,
                                                      boolean allowAmountMismatch,
                                                      String note, String actorUsername) {
@@ -98,20 +103,32 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
                     "Giao dịch chi (OUT) không thể áp vào vé — đây là tiền nền tảng chuyển đi."
                             + " Hãy đối chiếu với lệnh rút tương ứng rồi chọn kết cục phù hợp.");
         }
+        if (txn.getAnomaly() == PaymentTxnAnomaly.OVERPAID && txn.getPaymentOrder() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Giao dịch đã được dùng để thanh toán vé. Hãy đối soát phần chuyển thừa.");
+        }
         com.fitmatch.entity.Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", ticketId));
 
-        // Chỉ vé còn đang chờ tiền mới áp được: vé đã huỷ/đã thanh toán thì tiền
-        // này phải trả lại người gửi, không được hold thêm lần nữa.
+        PaymentOrder order = paymentOrderRepository.findByTicket_Id(ticketId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_STATE,
+                        "Vé #" + ticketId + " chưa có đơn thanh toán"));
+        if (ticket.getGroupClass() != null) {
+            if (!groupClasses.hasValidPaymentHold(order)) {
+                throw new BusinessException(ErrorCode.INVALID_STATE,
+                        "Suất giữ chỗ đã hết hạn, hãy xử lý hoàn giao dịch");
+            }
+            entityManager.refresh(ticket, LockModeType.PESSIMISTIC_WRITE);
+        } else {
+            entityManager.refresh(order, LockModeType.PESSIMISTIC_WRITE);
+            entityManager.refresh(ticket, LockModeType.PESSIMISTIC_WRITE);
+        }
         if (ticket.getStatus() != com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Vé #" + ticketId + " không ở trạng thái chờ thanh toán (hiện tại: "
                             + ticket.getStatus() + "). Nếu khách đã chuyển tiền, hãy chọn"
                             + " 'đã chuyển trả người gửi'.");
         }
-        PaymentOrder order = paymentOrderRepository.findByTicket_Id(ticketId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_STATE,
-                        "Vé #" + ticketId + " chưa có đơn thanh toán"));
         if (order.getStatus() != PaymentStatus.PENDING) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Đơn thanh toán của vé #" + ticketId + " không còn chờ thanh toán (hiện tại: "
@@ -153,7 +170,7 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PaymentTransactionResponse resolve(Long transactionId, ReconStatus resolution,
                                               String note, String actorUsername) {
         if (!ALLOWED_RESOLUTIONS.contains(resolution)) {
@@ -175,7 +192,7 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
     }
 
     private PaymentTransaction requireOpenTransaction(Long transactionId) {
-        PaymentTransaction txn = paymentTransactionRepository.findById(transactionId)
+        PaymentTransaction txn = paymentTransactionRepository.findForUpdateById(transactionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment transaction", transactionId));
         if (txn.getReconStatus() != ReconStatus.NEEDS_REVIEW) {
             throw new BusinessException(ErrorCode.INVALID_STATE,

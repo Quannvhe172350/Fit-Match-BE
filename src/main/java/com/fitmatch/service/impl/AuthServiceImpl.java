@@ -50,6 +50,7 @@ public class AuthServiceImpl implements AuthService {
     private final EmailService emailService;
     private final EmailVerificationIssuer emailVerificationIssuer;
     private final GoogleTokenVerifier googleTokenVerifier;
+    private final com.fitmatch.security.RefreshTokenStore refreshTokenStore;
 
     /** P1-1.6: số lần đăng nhập sai liên tiếp trước khi khóa tạm tài khoản. */
     @org.springframework.beans.factory.annotation.Value("${app.security.max-failed-login:5}")
@@ -114,7 +115,8 @@ public class AuthServiceImpl implements AuthService {
                     "Too many failed login attempts. Please try again later.");
         }
 
-        if (user == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+        if (user == null || request.getPassword().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72
+                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             if (user != null) {
                 recordFailedLogin(user);
             }
@@ -193,17 +195,18 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (user.getGoogleId() == null) {
-            // Tài khoản đăng ký bằng mật khẩu, nay đăng nhập Google cùng email: liên kết
-            // thay vì báo EMAIL_EXISTS. An toàn vì Google đã xác minh quyền sở hữu email.
-            user.setGoogleId(googleId);
-            log.info("Linked Google account to existing user: {}", user.getUsername());
+            // Email ownership alone does not prove who chose the local password.
+            // Never upgrade a pre-registered account into a shared local/Google identity.
+            throw new BusinessException(ErrorCode.EMAIL_EXISTS,
+                    "This email already has an account. Sign in with its password or reset the password first.");
         } else if (!user.getGoogleId().equals(googleId)) {
-            // Cùng email nhưng khác `sub` (email Workspace bị xoá rồi tạo lại) — giữ liên
-            // kết cũ, không ghi đè, nhưng vẫn cho đăng nhập vì email đã được xác minh.
-            log.warn("Google sub mismatch for {} - keeping the existing link", user.getUsername());
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "This Google identity is not linked to this account");
         }
         if (!user.isEmailVerified()) {
-            // Đăng ký bằng mật khẩu nhưng chưa bấm link xác minh: Google đã xác minh hộ.
+            if (!email.equalsIgnoreCase(user.getEmail())) {
+                throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED);
+            }
             user.setEmailVerified(true);
         }
         if (!StringUtils.hasText(user.getAvatarUrl())) {
@@ -232,7 +235,7 @@ public class AuthServiceImpl implements AuthService {
                 // Hash của một chuỗi ngẫu nhiên không ai biết: giữ ràng buộc NOT NULL của
                 // password_hash mà vẫn không mở đường đăng nhập bằng mật khẩu. Người dùng
                 // muốn có mật khẩu thì đi qua "quên mật khẩu" (UC-004).
-                .passwordHash(passwordEncoder.encode(UUID.randomUUID() + ":" + UUID.randomUUID()))
+                .passwordHash(passwordEncoder.encode(UUID.randomUUID().toString()))
                 .avatarUrl(pictureOf(payload))
                 .googleId(googleId)
                 // Chỉ tự đăng ký được CUSTOMER: chủ phòng tập vẫn đi UC-001 (còn phải khai
@@ -281,6 +284,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @Transactional(noRollbackFor = BusinessException.class)
     public AuthResponse refreshToken(RefreshTokenRequest request) {
         jwtTokenProvider.validateRefreshToken(request.getRefreshToken());
 
@@ -297,6 +301,15 @@ public class AuthServiceImpl implements AuthService {
                     "Account is " + user.getStatus().name().toLowerCase());
         }
 
+        if (!user.isEmailVerified()) {
+            throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED);
+        }
+
+        var consumed = refreshTokenStore.consume(request.getRefreshToken(), user.getId(), user.getTokenVersion());
+        if (consumed != com.fitmatch.security.RefreshTokenStore.Consumption.VALID) {
+            if (consumed == com.fitmatch.security.RefreshTokenStore.Consumption.REPLAY) revokeAllTokens(user);
+            throw new BusinessException(ErrorCode.TOKEN_INVALID, "Refresh token is invalid or already used");
+        }
         log.debug("Token refreshed for user: {}", username);
         return issueTokens(user);
     }
@@ -307,6 +320,17 @@ public class AuthServiceImpl implements AuthService {
         // UC-003: stateless JWT — tăng tokenVersion để mọi access/refresh token cũ hết hiệu lực.
         userRepository.findByUsername(username).ifPresent(this::revokeAllTokens);
         log.info("User logged out (all tokens revoked): {}", username);
+    }
+
+    @Override
+    @Transactional
+    public void logoutByRefreshToken(String token) {
+        jwtTokenProvider.validateRefreshToken(token);
+        String username = jwtTokenProvider.getUsernameFromRefreshToken(token);
+        userRepository.findByUsername(username).ifPresent(user -> {
+            if (user.getTokenVersion() == jwtTokenProvider.getVersionFromRefreshToken(token)
+                    && refreshTokenStore.isActive(token, user.getId(), user.getTokenVersion())) revokeAllTokens(user);
+        });
     }
 
     @Override
@@ -383,7 +407,7 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public void resetPassword(ResetPasswordRequest request) {
         VerificationToken token = verificationTokenRepository
-                .findByTokenAndType(request.getToken(), TokenType.PASSWORD_RESET)
+                .lockByTokenAndType(request.getToken(), TokenType.PASSWORD_RESET)
                 .orElseThrow(() -> new BusinessException(ErrorCode.VERIFICATION_TOKEN_INVALID));
 
         if (!token.isValid()) {
@@ -405,6 +429,7 @@ public class AuthServiceImpl implements AuthService {
                 user.getUsername(), user.getRole().name(), user.getTokenVersion());
         String refreshToken = jwtTokenProvider.generateRefreshToken(
                 user.getUsername(), user.getTokenVersion());
+        refreshTokenStore.register(refreshToken, user.getId(), user.getTokenVersion(), jwtTokenProvider.getRefreshTokenExpiration());
         return AuthResponse.of(accessToken, refreshToken, jwtTokenProvider.getAccessTokenExpiration());
     }
 

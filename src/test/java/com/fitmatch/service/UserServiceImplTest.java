@@ -1,6 +1,9 @@
 package com.fitmatch.service;
 
 import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.common.enums.UserStatus;
+import com.fitmatch.dto.user.DeactivateAccountRequest;
+import com.fitmatch.dto.user.EmergencyContactDto;
 import com.fitmatch.dto.user.UpdateProfileRequest;
 import com.fitmatch.dto.user.UserResponse;
 import com.fitmatch.entity.User;
@@ -44,6 +47,7 @@ class UserServiceImplTest {
     @Test
     void updateProfile_emailChanged_requiresReVerification() {
         User u = user("old@x.com", true);
+        u.setTokenVersion(3);
         when(userRepository.findByUsername("john")).thenReturn(Optional.of(u));
         when(userRepository.existsByEmail("new@x.com")).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -53,6 +57,8 @@ class UserServiceImplTest {
 
         assertThat(u.getEmail()).isEqualTo("new@x.com");
         assertThat(u.isEmailVerified()).isFalse();
+        assertThat(u.getTokenVersion()).isEqualTo(4);
+        assertThat(res.getEmail()).isEqualTo("new@x.com");
         verify(emailVerificationIssuer).issue(u);
     }
 
@@ -83,5 +89,66 @@ class UserServiceImplTest {
         assertThat(u.isEmailVerified()).isTrue();
         assertThat(u.getFullName()).isEqualTo("John D");
         verify(emailVerificationIssuer, never()).issue(any());
+    }
+
+    @Test
+    void updateProfile_emptyEmergencyPhone_clearsToNull() {
+        User u = user("john@x.com", true);
+        u.setEmergencyContactPhone("0901234567");
+        when(userRepository.findByUsername("john")).thenReturn(Optional.of(u));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        UserResponse res = service.updateProfile("john", UpdateProfileRequest.builder()
+                .emergencyContact(EmergencyContactDto.builder()
+                        .name("Mom").relationship("Mother").phone("").build())
+                .build());
+
+        assertThat(u.getEmergencyContactPhone()).isNull();
+        assertThat(res.getEmergencyContact().getPhone()).isNull();
+    }
+
+    @Test
+    void deactivateAccount_validPassword_setsInactive() {
+        User u = user("john@x.com", true);
+        u.setPasswordHash("encoded");
+        u.setStatus(UserStatus.ACTIVE);
+        when(userRepository.findByUsername("john")).thenReturn(Optional.of(u));
+        when(passwordEncoder.matches("secret", "encoded")).thenReturn(true);
+
+        service.deactivateAccount("john", new DeactivateAccountRequest("secret"));
+
+        assertThat(u.getStatus()).isEqualTo(UserStatus.INACTIVE);
+        verify(userRepository).save(u);
+    }
+
+    @Test
+    void deactivateAccount_wrongPassword_throwsInvalidCredentials() {
+        User u = user("john@x.com", true);
+        u.setPasswordHash("encoded");
+        u.setStatus(UserStatus.ACTIVE);
+        when(userRepository.findByUsername("john")).thenReturn(Optional.of(u));
+        when(passwordEncoder.matches("wrong", "encoded")).thenReturn(false);
+
+        assertThatThrownBy(() -> service.deactivateAccount("john", new DeactivateAccountRequest("wrong")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_CREDENTIALS);
+        assertThat(u.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void deactivateAccount_alreadyInactive_throwsBusinessError() {
+        User u = user("john@x.com", true);
+        u.setPasswordHash("encoded");
+        u.setStatus(UserStatus.INACTIVE);
+        when(userRepository.findByUsername("john")).thenReturn(Optional.of(u));
+        when(passwordEncoder.matches("secret", "encoded")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.deactivateAccount("john", new DeactivateAccountRequest("secret")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.BUSINESS_ERROR);
+        verify(userRepository, never()).save(any());
     }
 }

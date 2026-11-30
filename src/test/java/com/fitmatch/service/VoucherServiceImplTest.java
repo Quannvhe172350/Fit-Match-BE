@@ -30,6 +30,7 @@ import static org.mockito.Mockito.when;
 class VoucherServiceImplTest {
 
     @Mock private VoucherRepository voucherRepository;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private VoucherServiceImpl service;
 
     private Voucher percentVoucher() {

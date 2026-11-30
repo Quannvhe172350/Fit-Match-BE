@@ -14,9 +14,8 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 
 /**
- * Storage dự phòng cho máy dev khi chưa cấu hình GCS ({@code GCS_ENABLED=false}).
- * Không dùng ở môi trường thật: file nằm trên đĩa của container nên mất khi
- * redeploy và không chia sẻ được giữa nhiều instance.
+ * Storage trên đĩa khi chưa cấu hình GCS ({@code GCS_ENABLED=false}).
+ * Mỗi instance cần một thư mục upload ghi được, nằm ngoài thư mục release.
  */
 @Slf4j
 public class LocalStorageService implements StorageService {
@@ -36,6 +35,7 @@ public class LocalStorageService implements StorageService {
             Files.createDirectories(target.getParent());
             Files.write(target, content);
         } catch (IOException e) {
+            log.warn("[LOCAL-STORAGE] Could not write {}: {}", objectKey, e.toString());
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "Could not save the file");
         }
         log.info("[LOCAL-STORAGE] Saved {} ({} bytes)", objectKey, content.length);
@@ -52,6 +52,7 @@ public class LocalStorageService implements StorageService {
             log.info("[LOCAL-STORAGE] Saved: {}", url);
             return url;
         } catch (IOException e) {
+            log.warn("[LOCAL-STORAGE] Could not write upload in {}: {}", folder, e.toString());
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "Could not save the file");
         }
     }

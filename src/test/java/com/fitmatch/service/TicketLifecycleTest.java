@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-/** State machine của vé — đặc biệt là ngõ cụt EXPIRED (câu 32). */
+/** State machine của vé: chỉ CANCELLED/REFUNDED là trạng thái cuối; USED_UP/EXPIRED chỉ cho phép chuyển sang REFUNDED. */
 @ExtendWith(MockitoExtension.class)
 class TicketLifecycleTest {
 
@@ -49,15 +49,16 @@ class TicketLifecycleTest {
         }
     }
 
-    /** Câu 32: vé hết hạn thì tiền đã về gym — không được hoàn ngược nữa. */
     @Test
-    void expired_toRefunded_rejected() {
-        Ticket t = ticket(TicketStatus.EXPIRED);
+    void endedTicket_canRecordApprovalOfAlreadyPendingRefund() {
+        for (TicketStatus ended : new TicketStatus[]{TicketStatus.USED_UP, TicketStatus.EXPIRED}) {
+            Ticket t = ticket(ended);
 
-        assertThatThrownBy(() -> lifecycle.transition(t, TicketStatus.REFUNDED, "khách đòi hoàn"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("Cannot move ticket from EXPIRED to REFUNDED");
-        assertThat(t.getStatus()).isEqualTo(TicketStatus.EXPIRED);
+            lifecycle.transition(t, TicketStatus.REFUNDED, "Duyệt yêu cầu hoàn đã treo");
+
+            assertThat(t.getStatus()).isEqualTo(TicketStatus.REFUNDED);
+            assertThat(lifecycle.canTransition(ended, TicketStatus.ACTIVE)).isFalse();
+        }
     }
 
     @Test
@@ -71,7 +72,6 @@ class TicketLifecycleTest {
     @Test
     void terminalStates_haveNoOutgoingTransition() {
         for (TicketStatus terminal : new TicketStatus[]{
-                TicketStatus.USED_UP, TicketStatus.EXPIRED,
                 TicketStatus.CANCELLED, TicketStatus.REFUNDED}) {
             for (TicketStatus to : TicketStatus.values()) {
                 assertThat(lifecycle.canTransition(terminal, to))

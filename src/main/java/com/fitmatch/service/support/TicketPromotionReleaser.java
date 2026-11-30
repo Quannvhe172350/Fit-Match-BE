@@ -33,13 +33,26 @@ public class TicketPromotionReleaser {
     private final LoyaltyService loyaltyService;
     private final VoucherService voucherService;
 
+    public void reconcileEarnedPoints(Ticket ticket, java.math.BigDecimal remainingBasePaid) {
+        loyaltyService.reconcileEarnedPoints(ticket, remainingBasePaid);
+    }
+
     public void release(Ticket ticket) {
         if (ticket.isPromoReleased()) {
             return;
         }
         loyaltyService.refundToTicket(ticket);
+        reconcileEarnedPoints(ticket, java.math.BigDecimal.ZERO);
         voucherService.releaseFromTicket(ticket);
         ticket.setPromoReleased(true);
         log.info("Promotions released for ticket {}", ticket.getId());
+    }
+
+    public void refundUnusedTicketPoints(Ticket ticket, int usedDays) {
+        if (ticket.isPromoReleased()) {
+            return;
+        }
+        loyaltyService.refundUnusedTicketPoints(ticket, usedDays);
+        ticket.setPromoReleased(true);
     }
 }

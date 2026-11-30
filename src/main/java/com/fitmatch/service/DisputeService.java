@@ -32,6 +32,8 @@ public interface DisputeService {
     // ----- Moderator/Admin (UC-065..068) -----
     PageResponse<DisputeResponse> queue(DisputeStatus status, Pageable pageable);
 
+    DisputeResponse requestGymEvidence(String moderatorUsername, Long disputeId, String note);
+
     DisputeResponse startReview(String moderatorUsername, Long disputeId);
 
     DisputeResponse resolve(String moderatorUsername, Long disputeId, ResolveDisputeRequest request);

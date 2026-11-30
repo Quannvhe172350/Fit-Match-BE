@@ -14,6 +14,7 @@ import lombok.Setter;
 public class AuthResponse {
 
     private String accessToken;
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private String refreshToken;
     private String tokenType;
     private long expiresIn;

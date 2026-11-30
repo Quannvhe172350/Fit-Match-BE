@@ -44,6 +44,7 @@ class AuthServiceImplTest {
     @Mock private EmailVerificationIssuer emailVerificationIssuer;
     @Mock private GoogleTokenVerifier googleTokenVerifier;
     @InjectMocks private AuthServiceImpl service;
+    @Mock private com.fitmatch.security.RefreshTokenStore refreshTokenStore;
 
     private User user(UserStatus status, int tokenVersion) {
         User u = User.builder()
@@ -245,21 +246,18 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void googleLogin_existingEmail_linksAccountAndVerifiesEmail() {
+    void googleLogin_existingEmail_requiresLocalAccountProof() {
         // Đăng ký bằng mật khẩu, chưa bấm link verify, nay đăng nhập bằng Google
         // cùng email -> liên kết vào tài khoản cũ thay vì báo trùng email.
         User u = user(UserStatus.ACTIVE, 0);
-        stubTokenIssue();
         when(googleTokenVerifier.verify("id-token")).thenReturn(googlePayload());
         when(userRepository.findByGoogleId("google-sub-1")).thenReturn(Optional.empty());
         when(userRepository.findByEmail("john@x.com")).thenReturn(Optional.of(u));
 
-        var res = service.googleLogin(new com.fitmatch.dto.auth.GoogleLoginRequest("id-token"));
-
-        assertThat(u.getGoogleId()).isEqualTo("google-sub-1");
-        assertThat(u.isEmailVerified()).isTrue();
-        assertThat(res.getAccessToken()).isEqualTo("access");
-        org.mockito.Mockito.verify(userRepository).save(u);
+        assertThatThrownBy(() -> service.googleLogin(new com.fitmatch.dto.auth.GoogleLoginRequest("id-token")))
+                .isInstanceOf(BusinessException.class);
+        assertThat(u.getGoogleId()).isNull();
+        assertThat(u.isEmailVerified()).isFalse();
     }
 
     @Test
@@ -336,6 +334,8 @@ class AuthServiceImplTest {
     @Test
     void refreshToken_currentVersion_issuesNewPair() {
         User u = user(UserStatus.ACTIVE, 5);
+        u.setEmailVerified(true);
+        when(refreshTokenStore.consume("ok", u.getId(), 5)).thenReturn(com.fitmatch.security.RefreshTokenStore.Consumption.VALID);
         stubTokenIssue();
         when(jwtTokenProvider.validateRefreshToken("ok")).thenReturn(true);
         when(jwtTokenProvider.getUsernameFromRefreshToken("ok")).thenReturn("john");

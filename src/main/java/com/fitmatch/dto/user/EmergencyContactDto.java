@@ -14,13 +14,15 @@ import lombok.Setter;
 @AllArgsConstructor
 public class EmergencyContactDto {
 
+    @Size(max = 255)
     private String name;
+    @Size(max = 255)
     private String relationship;
     /**
      * Người nhà để gọi khi có sự cố trong buổi tập — một số sai ở đây là vô dụng
      * đúng lúc cần nhất. Cấp trên đã có {@code @Valid} nên ràng buộc này chạy thật.
      */
     @Size(max = 30)
-    @com.fitmatch.common.validation.VietnamPhone
+    @com.fitmatch.common.validation.VietnamPhone(allowEmpty = true)
     private String phone;
 }

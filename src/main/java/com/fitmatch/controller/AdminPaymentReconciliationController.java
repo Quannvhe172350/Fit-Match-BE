@@ -52,8 +52,15 @@ public class AdminPaymentReconciliationController {
             @RequestParam(required = false) PaymentTxnAnomaly anomaly,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC)
             Pageable pageable) {
-        ReconStatus status = reconStatus == null || reconStatus.isBlank()
-                ? null : ReconStatus.valueOf(reconStatus);
+        ReconStatus status = null;
+        if (reconStatus != null && !reconStatus.isBlank() && !"ALL".equals(reconStatus)) {
+            try {
+                status = ReconStatus.valueOf(reconStatus);
+            } catch (IllegalArgumentException ex) {
+                throw new com.fitmatch.exception.BusinessException(com.fitmatch.common.enums.ErrorCode.VALIDATION_ERROR,
+                        "Invalid reconciliation status");
+            }
+        }
         return ResponseEntity.ok(ApiResponse.success(
                 reconciliationService.list(status, anomaly, pageable)));
     }

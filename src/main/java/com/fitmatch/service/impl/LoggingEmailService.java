@@ -8,16 +8,16 @@ public class LoggingEmailService implements EmailService {
 
     @Override
     public void sendVerificationEmail(String to, String token) {
-        log.info("[EMAIL-STUB] Verification email -> {} | token: {}", to, token);
+        log.info("Verification email skipped because SMTP is not configured");
     }
 
     @Override
     public void sendPasswordResetEmail(String to, String token) {
-        log.info("[EMAIL-STUB] Password reset email -> {} | token: {}", to, token);
+        log.info("Password reset email skipped because SMTP is not configured");
     }
 
     @Override
     public void sendNotificationEmail(String to, String title, String body, String link) {
-        log.info("[EMAIL-STUB] Notification email -> {} | {} | {} | link: {}", to, title, body, link);
+        log.info("Notification email skipped because SMTP is not configured");
     }
 }

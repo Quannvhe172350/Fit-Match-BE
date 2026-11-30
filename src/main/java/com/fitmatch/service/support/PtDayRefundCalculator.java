@@ -51,9 +51,6 @@ public class PtDayRefundCalculator {
         }
 
         BigDecimal refund = payable.multiply(gross).divide(total, 0, RoundingMode.HALF_UP);
-        BigDecimal alreadyRefunded = ticket.getPtRefundedAmount() == null
-                ? BigDecimal.ZERO : ticket.getPtRefundedAmount();
-        BigDecimal remaining = payable.subtract(alreadyRefunded).max(BigDecimal.ZERO);
-        return refund.min(remaining);
+        return refund.min(ticket.remainingBasePaid());
     }
 }

@@ -5,6 +5,9 @@ import com.fitmatch.common.response.ApiResponse;
 import com.fitmatch.dto.FileUploadResponse;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.service.StorageService;
+import com.fitmatch.service.support.PrivateDocumentAccess;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
@@ -42,6 +45,10 @@ public class FileController {
     private static final long MAX_FILE_SIZE_BYTES = 10L * 1024 * 1024;
 
     private final StorageService storageService;
+    private final PrivateDocumentAccess privateDocuments;
+    private final com.fitmatch.service.support.ImageFileValidator imageValidator;
+    @org.springframework.beans.factory.annotation.Value("${app.base-url:http://localhost:8080}")
+    private String baseUrl;
 
     @Operation(
             summary = "Upload file",
@@ -51,7 +58,8 @@ public class FileController {
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<FileUploadResponse>> upload(
             @RequestPart("file") MultipartFile file,
-            @RequestParam(defaultValue = "documents") String folder) {
+            @RequestParam(defaultValue = "documents") String folder,
+            @AuthenticationPrincipal UserDetails uploader) {
         if (file.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "File must not be empty");
         }
@@ -67,24 +75,52 @@ public class FileController {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "Unsupported file type. Allowed: JPEG, PNG, GIF, WEBP, PDF");
         }
-        String original = StringUtils.cleanPath(file.getOriginalFilename() != null ? file.getOriginalFilename() : "file");
-        String filename = UUID.randomUUID() + "_" + original;
-        String url = storageService.upload(folder, filename, file);
+        byte[] head;
+        try (var input = file.getInputStream()) {
+            head = input.readNBytes(16);
+        } catch (java.io.IOException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Could not read the file");
+        }
+        String actualType = head.length >= 5 && head[0] == '%' && head[1] == 'P'
+                && head[2] == 'D' && head[3] == 'F' && head[4] == '-'
+                ? "application/pdf" : imageValidator.detectMimeType(head);
+        if (actualType == null || !actualType.equals(file.getContentType())) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "File content does not match its declared type");
+        }
+        String url = PrivateDocumentAccess.FOLDER.equals(folder)
+                ? privateDocuments.uploadDocument(uploader.getUsername(), file)
+                : uploadPublicFile(folder, file);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("File uploaded", new FileUploadResponse(url)));
     }
 
-    @Operation(summary = "Tải file theo folder/filename", description = "Actor: **Guest**. Public endpoint phục vụ file đã upload.")
+    @Operation(summary = "Download an uploaded file",
+            description = "Avatars and public certifications are public. Private documents require file-level access.")
     @SecurityRequirements
     @GetMapping("/{folder}/{filename}")
-    public ResponseEntity<byte[]> getFile(
+    public ResponseEntity<byte[]> downloadFile(
             @PathVariable String folder,
-            @PathVariable String filename) {
+            @PathVariable String filename,
+            @AuthenticationPrincipal UserDetails viewer) {
+        if (!ALLOWED_FOLDERS.contains(folder) || filename.contains("/") || filename.contains("\\")
+                || filename.equals(".") || filename.equals("..")) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "File not found");
+        }
+        boolean privateDocument = PrivateDocumentAccess.FOLDER.equals(folder);
+        String contentType = privateDocument ? privateDocuments.requireDocumentAccess(filename, viewer) : null;
         byte[] data = storageService.download(folder + "/" + filename);
         return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(detectContentType(filename)))
-                .header("Cache-Control", "public, max-age=86400")
+                .contentType(MediaType.parseMediaType(contentType == null ? detectContentType(filename) : contentType))
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", privateDocument ? "private, no-store" : "public, max-age=86400")
                 .body(data);
+    }
+
+    private String uploadPublicFile(String folder, MultipartFile file) {
+        String extension = "application/pdf".equals(file.getContentType()) ? "pdf" : imageValidator.extensionFor(file.getContentType());
+        String filename = UUID.randomUUID() + "." + extension;
+        storageService.upload(folder, filename, file);
+        return baseUrl + "/api/files/" + folder + "/" + filename;
     }
 
     private String detectContentType(String filename) {

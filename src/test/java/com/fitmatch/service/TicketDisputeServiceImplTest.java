@@ -64,6 +64,7 @@ class TicketDisputeServiceImplTest {
     @Mock private AuditService auditService;
     @Mock private NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.support.DisputeWindow disputeWindow;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private TicketDisputeServiceImpl service;
     @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
@@ -239,7 +240,8 @@ class TicketDisputeServiceImplTest {
 
         service.open("customer1", TICKET_ID, null, "lý do");
 
-        verify(ticketRepository).lockById(TICKET_ID);
+        verify(entityManager).refresh(org.mockito.ArgumentMatchers.any(Ticket.class),
+                org.mockito.ArgumentMatchers.eq(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE));
     }
 
     @Test

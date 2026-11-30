@@ -25,6 +25,8 @@ import java.util.UUID;
 public class PaymentServiceImpl implements PaymentService {
 
     private final PaymentOrderRepository paymentOrderRepository;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
     private final PaymentProperties paymentProperties;
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
     private final com.fitmatch.service.support.TicketLifecycle ticketLifecycle;
@@ -48,13 +50,21 @@ public class PaymentServiceImpl implements PaymentService {
         // chuyển khoản bằng regex FM\d+[0-9A-F]{6}. refCode là UNIQUE nên vé #5
         // và booking #5 không đụng nhau dù cùng tiền tố.
         String refCode = "FM" + ticket.getId() + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        LocalDateTime expiresAt = LocalDateTime.now().plusHours(paymentProperties.getPayment().getOrderTtlHours());
+        if (ticket.getGroupClass() != null) {
+            var group = ticket.getGroupClass();
+            LocalDateTime start = group.getClassDate().atTime(group.getStartTime());
+            if (start.isBefore(expiresAt)) {
+                expiresAt = start;
+            }
+        }
         PaymentOrder order = paymentOrderRepository.save(PaymentOrder.builder()
                 .ticket(ticket)
                 .refCode(refCode)
                 .amount(ticket.getPayableAmount())
                 .status(PaymentStatus.PENDING)
                 .qrContent(buildVietQrUrl(ticket.getPayableAmount().toBigInteger().toString(), refCode))
-                .expiresAt(LocalDateTime.now().plusHours(paymentProperties.getPayment().getOrderTtlHours()))
+                .expiresAt(expiresAt)
                 .build());
         log.info("Created payment order {} (ref {}) for ticket {}", order.getId(), refCode, ticket.getId());
         return PaymentOrderResponse.of(order);
@@ -93,6 +103,10 @@ public class PaymentServiceImpl implements PaymentService {
                 .findByStatusAndExpiresAtBefore(PaymentStatus.PENDING, LocalDateTime.now());
         int cancelledTickets = 0;
         for (PaymentOrder order : overdue) {
+            if (order.getTicket() != null && order.getTicket().getGroupClass() != null) {
+                entityManager.refresh(order, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+                if (order.getStatus() != PaymentStatus.PENDING) continue;
+            }
             order.setStatus(PaymentStatus.EXPIRED);
             paymentOrderRepository.save(order);
             if (order.getPtAddon() != null) addonService.expire(order);

@@ -45,9 +45,12 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class TicketRefundServiceImpl implements TicketRefundService {
+    private final com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
     private final com.fitmatch.service.SessionPtAddonService addonService;
 
     private final RefundRequestRepository refundRequestRepository;
+    private final com.fitmatch.repository.DisputeRepository disputeRepository;
+    private final jakarta.persistence.EntityManager entityManager;
     private final TicketRepository ticketRepository;
     private final TrainingSessionRepository sessionRepository;
     private final PartialRefundCalculator refundCalculator;
@@ -62,9 +65,57 @@ public class TicketRefundServiceImpl implements TicketRefundService {
 
     @Override
     @Transactional
+    public void refundCancelledGroupSeat(Ticket ticket, String reason) {
+        addonService.lockTicketForMutation(ticket);
+        if (ticket.getStatus() != TicketStatus.ACTIVE) {
+            return;
+        }
+        SettlementStatus settlement = ticket.getSettlementStatus();
+        if (settlement != SettlementStatus.HELD && settlement != SettlementStatus.REFUND_PENDING
+                && settlement != SettlementStatus.DISPUTED && settlement != SettlementStatus.NONE) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Khoản thanh toán của suất lớp không còn được giữ");
+        }
+
+        BigDecimal refund = settlement == SettlementStatus.NONE ? BigDecimal.ZERO : refundCalculator.full(ticket).refund();
+        if (refund.signum() > 0) {
+            walletService.refundToCustomerForTicket(ticket.getGymProfile().getId(), ticket.getCustomer(), ticket.getId(), refund);
+        }
+        promotionReleaser.release(ticket);
+        ticket.setSettlementStatus(SettlementStatus.REFUNDED);
+        ticketLifecycle.transition(ticket, TicketStatus.REFUNDED, reason);
+        closeCancelledGroupDisputes(ticket, refund, reason);
+        refundRequestRepository.findByTicket_IdAndStatus(ticket.getId(), RefundStatus.PENDING).ifPresent(request -> {
+            request.setStatus(RefundStatus.EXECUTED);
+            request.setRefundMode(RefundMode.FULL);
+            request.setElapsedDays(0);
+            request.setRetainedAmount(BigDecimal.ZERO);
+            request.setDecisionNote(reason);
+        });
+        if (refund.signum() > 0) {
+            notificationDispatcher.ticketRefundExecuted(ticket, refund, 1);
+        }
+    }
+
+    private void closeCancelledGroupDisputes(Ticket ticket, BigDecimal refund, String reason) {
+        var states = List.of(com.fitmatch.common.enums.DisputeStatus.OPEN,
+                com.fitmatch.common.enums.DisputeStatus.UNDER_REVIEW, com.fitmatch.common.enums.DisputeStatus.ESCALATED);
+        for (var dispute : disputeRepository.findByTicket_IdAndStatusIn(ticket.getId(), states)) {
+            dispute.setStatus(com.fitmatch.common.enums.DisputeStatus.RESOLVED);
+            dispute.setResolution(com.fitmatch.common.enums.DisputeResolution.REFUND_FULL);
+            dispute.setRefundAmount(refund);
+            dispute.setModeratorNote(reason);
+            dispute.setResolvedAt(LocalDateTime.now());
+            notificationDispatcher.disputeResolved(dispute);
+        }
+    }
+
+    @Override
+    @Transactional
     public RefundResponse requestByCustomer(String customerUsername, Long ticketId, String reason) {
         Ticket ticket = ticketRepository.findByIdAndCustomer_Username(ticketId, customerUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", ticketId));
+
+        addonService.lockTicketForMutation(ticket);
 
         // Câu 32: hết hạn là tiền đã về gym — nói thẳng lý do thay vì để khách
         // đoán, vì đây là câu hỏi hỗ trợ chắc chắn sẽ phát sinh.
@@ -86,7 +137,8 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         // tới ngày bắt đầu thì không áp hạn — khách chưa nhận gì thì chưa có gì
         // để tính giờ. Hết hạn vẫn còn đường tranh chấp nên nói luôn ra đây, y
         // như thông báo của vé hết hạn ở trên.
-        if (refundRequestWindow.expired(ticket)) {
+        if (refundRequestWindow.expired(ticket)
+                && !sessionRepository.existsByTicket_IdAndStatus(ticketId, SessionStatus.CANCELLED_BY_GYM)) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Đã hết hạn gửi yêu cầu hoàn tiền cho vé này (hạn cuối "
                             + refundRequestWindow.deadline(ticket)
@@ -143,7 +195,7 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         Ticket ticket = request.getTicket();
         LocalDate today = LocalDate.now();
 
-        RefundSplit partial = refundCalculator.partialElapsed(ticket, today);
+        RefundSplit partial = unusedSplit(ticket, today);
         var addonPreview = addonService.previewTicket(ticket);
         if (addonPreview == null) addonPreview = new com.fitmatch.service.SessionPtAddonService.RefundPreview(
                 BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
@@ -175,6 +227,10 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         RefundRequest request = requirePending(refundRequestId);
         Ticket ticket = request.getTicket();
         addonService.lockTicketForMutation(ticket);
+        entityManager.refresh(request, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (request.getStatus() != RefundStatus.PENDING) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Yêu cầu hoàn đã được xử lý");
+        }
 
         // Chặn double-spend với luồng tranh chấp: mở tranh chấp kéo vé sang
         // DISPUTED và tiền do DisputeFinancialApplier xử lý. Nếu settlement không
@@ -188,7 +244,7 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         RefundMode mode = req.getMode();
         RefundSplit split = mode == RefundMode.FULL
                 ? refundCalculator.full(ticket)
-                : refundCalculator.partialElapsed(ticket);
+                : unusedSplit(ticket, LocalDate.now());
 
         var addonPreview = addonService.previewTicket(ticket);
         BigDecimal baseRefund = split.refund();
@@ -216,14 +272,15 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         // Câu 12: duyệt hoàn là huỷ sạch buổi tập tương lai — giữ lại thì khách
         // vừa được hoàn tiền vừa còn chỗ, và lịch của PT bị treo vô nghĩa.
         int cancelled = cancelFutureSessions(ticket);
+        promotionReleaser.reconcileEarnedPoints(ticket, ticket.remainingBasePaid().subtract(baseRefund));
 
         ticketLifecycle.transition(ticket, TicketStatus.REFUNDED,
                 "Refund " + mode + " approved by " + actorUsername);
 
-        // Chỉ hoàn điểm/voucher khi hoàn TOÀN BỘ: hoàn một phần nghĩa là dịch vụ
-        // đã được cung cấp một phần, trả lại điểm nữa là bồi thường hai lần.
         if (mode == RefundMode.FULL) {
             promotionReleaser.release(ticket);
+        } else {
+            promotionReleaser.refundUnusedTicketPoints(ticket, split.elapsedDays());
         }
         ticketRepository.save(ticket);
 
@@ -231,10 +288,11 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         request.setRefundMode(mode);
         request.setElapsedDays(split.elapsedDays());
         request.setRetainedAmount(retained);
-        request.setDecisionNote("Refunded " + refund
+        String decisionNote = "Refunded " + refund
                 + (retained.compareTo(BigDecimal.ZERO) > 0 ? ", gym retained " + retained : "")
                 + " (" + mode + ", " + split.elapsedDays() + "/" + ticket.getDayCount() + " ngày đã qua)"
-                + (req.getNote() != null && !req.getNote().isBlank() ? " — " + req.getNote() : ""));
+                + (req.getNote() != null && !req.getNote().isBlank() ? " — " + req.getNote() : "");
+        request.setDecisionNote(decisionNote.substring(0, Math.min(decisionNote.length(), 500)));
         refundRequestRepository.save(request);
 
         if (refund.compareTo(BigDecimal.ZERO) > 0) {
@@ -250,11 +308,16 @@ public class TicketRefundServiceImpl implements TicketRefundService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public RefundResponse reject(Long refundRequestId, String note, String actorUsername) {
         RefundRequest request = requirePending(refundRequestId);
         Ticket ticket = request.getTicket();
 
+        addonService.lockTicketForMutation(ticket);
+        entityManager.refresh(request, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (request.getStatus() != RefundStatus.PENDING) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Yêu cầu hoàn đã được xử lý");
+        }
         request.setStatus(RefundStatus.REJECTED);
         request.setDecisionNote(note);
         refundRequestRepository.save(request);
@@ -262,6 +325,9 @@ public class TicketRefundServiceImpl implements TicketRefundService {
         // Tiền quay lại HELD để vé tiếp tục dùng được và chu kỳ giải ngân chạy tiếp.
         if (ticket.getSettlementStatus() == SettlementStatus.REFUND_PENDING) {
             ticket.setSettlementStatus(SettlementStatus.HELD);
+            if (ticket.getStatus() == TicketStatus.USED_UP || ticket.getStatus() == TicketStatus.EXPIRED) {
+                settlementService.settleTicketAfterFulfillment(ticket, "Refund request rejected after fulfillment");
+            }
             ticketRepository.save(ticket);
         }
         notificationDispatcher.ticketRefundRejected(ticket, request.getAmount(), note);
@@ -272,10 +338,36 @@ public class TicketRefundServiceImpl implements TicketRefundService {
 
     // ---------- helpers ----------
 
+    private RefundSplit unusedSplit(Ticket ticket, LocalDate today) {
+        var group = ticket.getGroupClass();
+        if (group != null && LocalDateTime.of(group.getClassDate(), group.getStartTime())
+                .isAfter(LocalDateTime.now(com.fitmatch.service.support.SessionSchedulingValidator.SCHEDULING_ZONE))) {
+            return new RefundSplit(0, BigDecimal.ZERO, refundCalculator.full(ticket).refund());
+        }
+        if (!cancellationRepository.existsByTrainingSession_Ticket_Id(ticket.getId())
+                && !sessionRepository.hasStatusInHistory(ticket.getId(), SessionStatus.CANCELLED_BY_GYM)) {
+            return refundCalculator.partialElapsed(ticket, today);
+        }
+        long used = sessionRepository.findByTicket_IdOrderByDayIndexAsc(ticket.getId()).stream()
+                .filter(s -> s.getStatus() == SessionStatus.DONE
+                        || s.getStatus() == SessionStatus.CANCELLED_BY_CUSTOMER
+                        || (s.getStatus() == SessionStatus.SCHEDULED && !s.getSessionDate().isAfter(today)))
+                .count();
+        java.math.BigDecimal balance = refundCalculator.full(ticket).refund();
+        java.math.BigDecimal retained = balance.multiply(java.math.BigDecimal.valueOf(used))
+                .divide(java.math.BigDecimal.valueOf(ticket.getDayCount()), 0, java.math.RoundingMode.HALF_UP)
+                .min(balance);
+        return new RefundSplit((int) used, retained, balance.subtract(retained));
+    }
+
     /** Buổi còn SCHEDULED từ hôm nay trở đi — buổi hôm nay cũng tính là tương lai. */
     private List<TrainingSession> futureSessions(Ticket ticket) {
-        return sessionRepository.findByTicket_IdAndStatusAndSessionDateGreaterThanEqual(
-                ticket.getId(), SessionStatus.SCHEDULED, LocalDate.now());
+        java.util.List<TrainingSession> sessions = new java.util.ArrayList<>(
+                sessionRepository.findByTicket_IdAndStatusAndSessionDateGreaterThanEqual(
+                        ticket.getId(), SessionStatus.SCHEDULED, LocalDate.now()));
+        sessions.addAll(sessionRepository.findByTicket_IdOrderByDayIndexAsc(ticket.getId()).stream()
+                .filter(s -> s.getStatus() == SessionStatus.PT_REBOOK_AVAILABLE).toList());
+        return sessions;
     }
 
     private int cancelFutureSessions(Ticket ticket) {

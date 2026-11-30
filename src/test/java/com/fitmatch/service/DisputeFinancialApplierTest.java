@@ -42,7 +42,54 @@ class DisputeFinancialApplierTest {
     @Mock private SettlementService settlementService;
     @Mock private TicketRepository ticketRepository;
     @Mock private NotificationDispatcher notificationDispatcher;
+    @Mock private com.fitmatch.repository.TrainingSessionRepository sessions;
+    @Mock private com.fitmatch.repository.SessionPtAddonRepository addons;
+    @Mock private com.fitmatch.service.support.TicketLifecycle ticketLifecycle;
+    @Mock private com.fitmatch.service.support.SessionLifecycle sessionLifecycle;
+    @Mock private SessionPtAddonService addonService;
+    @Mock private com.fitmatch.service.support.TicketPromotionReleaser promotions;
     @InjectMocks private DisputeFinancialApplier applier;
+
+    @Test
+    void refundForOneSession_keepsOtherNineDaysInEscrow() {
+        Ticket ticket = ticket(SettlementStatus.DISPUTED);
+        ticket.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        Dispute dispute = dispute(ticket, BigDecimal.valueOf(100_000));
+        dispute.setSession(com.fitmatch.entity.TrainingSession.builder().id(21L).build());
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(ticket))
+                .thenAnswer(invocation -> ticket.remainingBasePaid());
+
+        applier.apply(dispute, DisputeResolution.REFUND_FULL, null);
+
+        assertThat(ticket.getStatus()).isEqualTo(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        assertThat(ticket.getSettlementStatus()).isEqualTo(SettlementStatus.HELD);
+        assertThat(ticket.getSessionRefundedAmount()).isEqualByComparingTo("100000");
+        assertThat(ticket.remainingBasePaid()).isEqualByComparingTo("900000");
+        verify(walletService).refundToCustomerForTicket(GYM_ID, ticket.getCustomer(), TICKET_ID,
+                BigDecimal.valueOf(100_000));
+        verify(walletService, never()).moveToPendingForTicket(any(), any(), any());
+    }
+
+    @Test
+    void fullActiveTicketRefund_cancelsFutureSessionAndRestoresPromotions() {
+        Ticket ticket = ticket(SettlementStatus.DISPUTED);
+        ticket.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        var booked = com.fitmatch.entity.TrainingSession.builder().id(21L)
+                .status(com.fitmatch.common.enums.SessionStatus.SCHEDULED).build();
+        org.mockito.Mockito.when(sessions.findByTicket_IdOrderByDayIndexAsc(TICKET_ID))
+                .thenReturn(java.util.List.of(booked));
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(ticket))
+                .thenAnswer(invocation -> ticket.remainingBasePaid());
+
+        applier.apply(dispute(ticket, BigDecimal.valueOf(1_000_000)), DisputeResolution.REFUND_FULL, null);
+
+        assertThat(ticket.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
+        assertThat(ticket.remainingBasePaid()).isZero();
+        verify(ticketLifecycle).transition(eq(ticket), eq(com.fitmatch.common.enums.TicketStatus.REFUNDED), any());
+        verify(addonService).cancelPending(booked);
+        verify(sessionLifecycle).transition(eq(booked), eq(com.fitmatch.common.enums.SessionStatus.CANCELLED), any());
+        verify(promotions).release(ticket);
+    }
 
     private Ticket ticket(SettlementStatus settlement) {
         return Ticket.builder()
@@ -129,9 +176,12 @@ class DisputeFinancialApplierTest {
     @Test
     void sessionLevelDispute_onlyTouchesOneDayValue() {
         Ticket t = ticket(SettlementStatus.DISPUTED);
+        Dispute d = dispute(t, BigDecimal.valueOf(100_000));
+        d.setSession(com.fitmatch.entity.TrainingSession.builder().id(21L).build());
 
-        applier.apply(dispute(t, BigDecimal.valueOf(100_000)), DisputeResolution.REFUND_FULL, null);
+        applier.apply(d, DisputeResolution.REFUND_FULL, null);
 
+        assertThat(t.getSessionRefundedAmount()).isEqualByComparingTo("100000");
         verify(walletService).refundToCustomerForTicket(eq(GYM_ID), any(), eq(TICKET_ID),
                 eq(BigDecimal.valueOf(100_000)));
     }
@@ -217,5 +267,88 @@ class DisputeFinancialApplierTest {
 
         assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.NONE);
         verify(walletService, never()).refundToCustomerForTicket(any(), any(), any(), any());
+    }
+
+    @Test
+    void sessionLevelDispute_spillsOverToPaidSessionAddon() {
+        Ticket t = ticket(SettlementStatus.DISPUTED);
+        t.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        var session = com.fitmatch.entity.TrainingSession.builder().id(21L).build();
+        Dispute d = dispute(t, BigDecimal.valueOf(250_000));
+        d.setSession(session);
+        var addon = com.fitmatch.entity.SessionPtAddon.builder()
+                .id(88L).session(session)
+                .status(com.fitmatch.common.enums.PtAddonStatus.APPLIED)
+                .amount(BigDecimal.valueOf(150_000))
+                .refundedAmount(BigDecimal.ZERO)
+                .build();
+        org.mockito.Mockito.when(addons.findBySession_IdAndStatus(21L, com.fitmatch.common.enums.PtAddonStatus.APPLIED))
+                .thenReturn(java.util.List.of(addon));
+        org.mockito.Mockito.when(addons.findBySession_IdAndStatus(21L, com.fitmatch.common.enums.PtAddonStatus.REFUNDED))
+                .thenReturn(java.util.List.of());
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(t))
+                .thenAnswer(inv -> t.remainingBasePaid().add(addon.getAmount().subtract(addon.getRefundedAmount())));
+
+        applier.apply(d, DisputeResolution.REFUND_FULL, null);
+
+        assertThat(t.getSessionRefundedAmount()).isEqualByComparingTo("100000");
+        assertThat(addon.getRefundedAmount()).isEqualByComparingTo("150000");
+        assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.HELD);
+        verify(walletService).refundToCustomerForTicket(eq(GYM_ID), any(), eq(TICKET_ID),
+                eq(BigDecimal.valueOf(250_000)));
+    }
+
+    @Test
+    void sessionLevelDispute_exceedingBaseAndAddons_throwsInvalidState() {
+        Ticket t = ticket(SettlementStatus.DISPUTED);
+        t.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        Dispute d = dispute(t, BigDecimal.valueOf(250_000));
+        d.setSession(com.fitmatch.entity.TrainingSession.builder().id(21L).build());
+        org.mockito.Mockito.when(addons.findBySession_IdAndStatus(eq(21L), any()))
+                .thenReturn(java.util.List.of());
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(t))
+                .thenReturn(BigDecimal.valueOf(500_000));
+
+        assertThatThrownBy(() -> applier.apply(d, DisputeResolution.REFUND_FULL, null))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("vượt số dư");
+    }
+
+    @Test
+    void applyToActiveTicket_releaseToGym_keepsTicketActiveAndHeld() {
+        Ticket t = ticket(SettlementStatus.DISPUTED);
+        t.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        t.setSettlementAmount(BigDecimal.valueOf(200_000));
+        t.setSettlementPendingAt(java.time.LocalDateTime.now().minusDays(1));
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(t)).thenReturn(t.remainingBasePaid());
+
+        applier.apply(dispute(t, BigDecimal.valueOf(800_000)), DisputeResolution.RELEASE_TO_GYM, null);
+
+        verify(walletService).reverseToHeldForTicket(GYM_ID, TICKET_ID, BigDecimal.valueOf(200_000));
+        verify(walletService, never()).refundToCustomerForTicket(any(), any(), any(), any());
+        verify(walletService, never()).moveToPendingForTicket(any(), any(), any());
+        assertThat(t.getStatus()).isEqualTo(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.HELD);
+        assertThat(t.getSettlementAmount()).isZero();
+        assertThat(t.getSettlementPendingAt()).isNull();
+    }
+
+    @Test
+    void applyToActiveTicket_split_refundsCustomerAndLeavesRemainderHeld() {
+        Ticket t = ticket(SettlementStatus.DISPUTED);
+        t.setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        org.mockito.Mockito.when(settlementService.heldAmountOfTicket(t))
+                .thenAnswer(inv -> t.remainingBasePaid());
+
+        applier.apply(dispute(t, BigDecimal.valueOf(1_000_000)), DisputeResolution.SPLIT,
+                BigDecimal.valueOf(400_000));
+
+        verify(walletService).refundToCustomerForTicket(eq(GYM_ID), any(), eq(TICKET_ID),
+                eq(BigDecimal.valueOf(400_000)));
+        verify(walletService, never()).moveToPendingForTicket(any(), any(), any());
+        verify(promotions).reconcileEarnedPoints(t, BigDecimal.valueOf(600_000));
+        assertThat(t.getSessionRefundedAmount()).isEqualByComparingTo("400000");
+        assertThat(t.getStatus()).isEqualTo(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.HELD);
     }
 }

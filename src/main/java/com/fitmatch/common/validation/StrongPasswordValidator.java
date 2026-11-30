@@ -17,7 +17,8 @@ public class StrongPasswordValidator implements ConstraintValidator<StrongPasswo
         if (value == null) {
             return true;
         }
-        if (value.length() < MIN_LENGTH || value.length() > MAX_LENGTH) {
+        if (value.length() < MIN_LENGTH || value.length() > MAX_LENGTH
+                || value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
             return false;
         }
         boolean hasLetter = false;

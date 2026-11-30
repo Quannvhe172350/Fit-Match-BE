@@ -128,6 +128,11 @@ public class CassoWebhookController {
 
             String timestamp = tPart.substring(2);
             String expectedHmac = v1Part.substring(3);
+            // Casso retries for up to 24h. Allow that window plus clock drift,
+            // while rejecting captured ancient/future signed envelopes.
+            long signedAt = Long.parseLong(timestamp);
+            long now = System.currentTimeMillis();
+            if (signedAt < now - 25L * 60 * 60 * 1000 || signedAt > now + 5L * 60 * 1000) return false;
 
             // Parse body → sort keys đệ quy → serialize lại (compact, không space).
             // Casso ký trên JSON đã sort key; nếu dùng raw body trực tiếp key order
@@ -147,10 +152,7 @@ public class CassoWebhookController {
                     expectedHmac.getBytes(StandardCharsets.UTF_8),
                     computedHex.getBytes(StandardCharsets.UTF_8));
             if (!valid) {
-                log.warn("Casso signature mismatch: timestamp={}, expectedHmac={}, computedHmac={}",
-                        timestamp,
-                        expectedHmac.substring(0, Math.min(20, expectedHmac.length())) + "...",
-                        computedHex.substring(0, Math.min(20, computedHex.length())) + "...");
+                log.warn("Casso signature mismatch");
             } else {
                 log.info("Casso signature verified OK");
             }

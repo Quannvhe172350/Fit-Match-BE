@@ -16,5 +16,5 @@ import java.util.List;
 public class ReorderMediaRequest {
 
     @NotEmpty(message = "mediaIds is required")
-    private List<Long> mediaIds;
+    private List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> mediaIds;
 }

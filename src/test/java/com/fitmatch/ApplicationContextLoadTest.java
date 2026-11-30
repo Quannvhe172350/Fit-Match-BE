@@ -1,9 +1,22 @@
 package com.fitmatch;
 
+import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.common.enums.Role;
+import com.fitmatch.common.enums.TokenType;
+import com.fitmatch.dto.auth.ResetPasswordRequest;
+import com.fitmatch.entity.User;
+import com.fitmatch.entity.VerificationToken;
+import com.fitmatch.exception.BusinessException;
+import com.fitmatch.repository.UserRepository;
+import com.fitmatch.repository.VerificationTokenRepository;
+import com.fitmatch.service.AuthService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -11,10 +24,19 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Nạp TOÀN BỘ Spring context trên MariaDB thật. Đây là cổng nghiệm thu duy nhất
- * bắt được ba lớp lỗi mà 59 file unit test mock-based không thể thấy:
+ * bắt được ba lớp lỗi mà 83 file unit test mock-based không thể thấy:
  *
  * <ol>
  *   <li>{@code ddl-auto: validate} — entity map vào cột đã bị migration drop
@@ -45,9 +67,14 @@ import java.sql.Statement;
  */
 @EnabledIfEnvironmentVariable(named = "IT_DB_URL", matches = ".+")
 @SpringBootTest
+@ActiveProfiles("test")
 class ApplicationContextLoadTest {
 
     private static final String SCHEMA = "fitmatch_context_it";
+    @Autowired private AuthService authService;
+    @Autowired private UserRepository userRepository;
+    @Autowired private VerificationTokenRepository verificationTokenRepository;
+    @Autowired private PasswordEncoder passwordEncoder;
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -56,7 +83,7 @@ class ApplicationContextLoadTest {
         String password = System.getenv().getOrDefault("IT_DB_PASSWORD", "");
 
         registry.add("spring.datasource.url",
-                () -> server + SCHEMA + "?createDatabaseIfNotExist=true");
+                () -> schemaUrl(server) + "?createDatabaseIfNotExist=true");
         registry.add("spring.datasource.username", () -> user);
         registry.add("spring.datasource.password", () -> password);
 
@@ -65,6 +92,10 @@ class ApplicationContextLoadTest {
         registry.add("jwt.secret", () -> "dGVzdC1vbmx5LXNlY3JldC1mb3ItY29udGV4dC1sb2FkLXRlc3QtMzJi");
         registry.add("app.vietqr.bank-bin", () -> "970415");
         registry.add("app.vietqr.account-no", () -> "0000000000");
+    }
+
+    private static String schemaUrl(String server) {
+        return (server.endsWith("/") ? server : server + "/") + SCHEMA;
     }
 
     @AfterAll
@@ -88,5 +119,46 @@ class ApplicationContextLoadTest {
      */
     @Test
     void contextLoads() {
+    }
+
+    @Test
+    void concurrentPasswordResetsConsumeTheSameTokenExactlyOnce() throws Exception {
+        String id = UUID.randomUUID().toString();
+        User user = userRepository.save(User.builder()
+                .username("password-reset-" + id).email(id + "@example.test")
+                .passwordHash(passwordEncoder.encode("OriginalTestPassword1!"))
+                .role(Role.ROLE_CUSTOMER).emailVerified(true).build());
+        verificationTokenRepository.save(VerificationToken.builder()
+                .user(user).token(id).type(TokenType.PASSWORD_RESET)
+                .expiresAt(LocalDateTime.now().plusMinutes(5)).build());
+
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            String first = "FirstTestPassword1!";
+            String second = "SecondTestPassword1!";
+            var a = threads.submit(resetAtBarrier(start, id, first));
+            var b = threads.submit(resetAtBarrier(start, id, second));
+            boolean firstWon = a.get(10, TimeUnit.SECONDS);
+            boolean secondWon = b.get(10, TimeUnit.SECONDS);
+            assertThat(List.of(firstWon, secondWon)).containsExactlyInAnyOrder(true, false);
+
+            User updated = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(updated.getTokenVersion()).isEqualTo(1);
+            assertThat(passwordEncoder.matches(firstWon ? first : second, updated.getPasswordHash())).isTrue();
+            assertThat(verificationTokenRepository.findByToken(id).orElseThrow().isUsed()).isTrue();
+        }
+    }
+
+    private Callable<Boolean> resetAtBarrier(CyclicBarrier start, String token, String password) {
+        return () -> {
+            start.await(5, TimeUnit.SECONDS);
+            try {
+                authService.resetPassword(new ResetPasswordRequest(token, password));
+                return true;
+            } catch (BusinessException exception) {
+                assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VERIFICATION_TOKEN_INVALID);
+                return false;
+            }
+        };
     }
 }

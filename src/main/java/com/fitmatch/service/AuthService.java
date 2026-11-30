@@ -33,6 +33,7 @@ public interface AuthService {
     AuthResponse refreshToken(RefreshTokenRequest request);
 
     void logout(String username);
+    void logoutByRefreshToken(String token);
 
     void changePassword(String username, ChangePasswordRequest request);
 
