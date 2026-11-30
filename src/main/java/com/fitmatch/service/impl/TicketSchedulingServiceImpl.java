@@ -3,19 +3,24 @@ package com.fitmatch.service.impl;
 import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.common.enums.TicketKind;
+import com.fitmatch.dto.pt.PtSlotCellDto;
 import com.fitmatch.dto.ticket.ScheduleTicketRequest;
 import com.fitmatch.dto.ticket.TicketResponse;
 import com.fitmatch.dto.ticket.TrainingSessionResponse;
 import com.fitmatch.dto.ticket.UpdateSessionPtRequest;
+import com.fitmatch.entity.GymBranch;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.entity.Ticket;
 import com.fitmatch.entity.TrainingSession;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
+import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.repository.TicketRepository;
+import com.fitmatch.repository.TicketTypeRepository;
 import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.SessionPtCancellationService;
+import com.fitmatch.service.PtSlotQueryService;
 import com.fitmatch.service.TicketSchedulingService;
 import com.fitmatch.service.support.NotificationDispatcher;
 import com.fitmatch.service.support.PackageDayGenerator;
@@ -54,12 +59,22 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     private final com.fitmatch.service.support.SessionCancelRefundCalculator cancelRefundCalculator;
     private final com.fitmatch.service.WalletService walletService;
     private final com.fitmatch.service.SessionPtAddonService addonService;
+    private final com.fitmatch.service.support.BranchCapacityValidator capacityValidator;
+    private final PtSlotQueryService slotQueryService;
+    private final TicketTypeRepository ticketTypeRepository;
+    private final GymBranchRepository branchRepository;
+    private final com.fitmatch.service.GroupClassService groupClasses;
+    private final com.fitmatch.service.LoyaltyService loyaltyService;
 
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketResponse schedule(String customerUsername, Long ticketId, ScheduleTicketRequest request) {
         Ticket ticket = ticketRepository.lockOwned(ticketId, customerUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", ticketId));
+        if (ticket.getGroupClass() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Vé lớp nhóm đã có buổi tập cố định");
+        }
+        ticketTypeRepository.lockForScheduling(ticket.getTicketType().getId());
         List<LocalDate> dates = resolveDates(ticket, request);
         schedulingValidator.assertSchedulable(ticket, dates);
 
@@ -88,6 +103,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
             if (pt != null && pt.getPtId() != null) {
                 applyPt(ticket, session, pt.getPtId(), pt.getSlotStart(), date);
             }
+            capacityValidator.assertAvailable(session);
             created.add(sessionRepository.save(session));
         }
 
@@ -115,46 +131,95 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
                 .findByTicket_Customer_UsernameAndSessionDateBetweenAndStatusInOrderBySessionDateAsc(
                         customerUsername, from, to,
                         List.of(SessionStatus.SCHEDULED, SessionStatus.DONE,
-                                SessionStatus.CANCELLED_BY_CUSTOMER))
+                                SessionStatus.CANCELLED_BY_CUSTOMER, SessionStatus.CANCELLED_BY_GYM))
                 .stream().map(TrainingSessionResponse::of).toList();
     }
 
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date) {
+    public TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date,
+                                              LocalTime slotStart, Long ptId, Long branchId) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
         addonService.lockForMutation(session);
         Ticket ticket = session.getTicket();
-        schedulingValidator.assertReschedulable(ticket, session, date);
+        GymBranch targetBranch = rescheduleBranch(session, branchId);
+        boolean branchChanged = !targetBranch.getId().equals(session.getGymBranch().getId());
+        LocalDateTime now = LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+        schedulingValidator.assertReschedulable(ticket, session, date, now, targetBranch);
 
         LocalDate oldDate = session.getSessionDate();
-        if (oldDate.equals(date)) {
+        LocalTime oldStart = session.getPtSlotStart();
+        PtProfile originalTrainer = session.getPtProfile();
+        Long originalTrainerId = originalTrainer == null ? null : originalTrainer.getId();
+        boolean trainerChanged = ptId != null && !ptId.equals(originalTrainerId);
+        if (originalTrainer == null && (slotStart != null || ptId != null)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Buổi tự tập chỉ đổi được ngày hoặc chi nhánh");
+        }
+        if (!branchChanged && !trainerChanged && oldDate.equals(date) && (slotStart == null || slotStart.equals(oldStart))) {
             return TrainingSessionResponse.of(session);
         }
-        // V85: PT phải có CA phủ đúng khung giờ đó ở ngày mới, nếu không thì 409 và
-        // khách chọn lại — thay vì im lặng dời sang một ngày PT không làm việc.
-        // Giờ kết thúc lấy lại từ ca của ngày mới vì hai ngày có thể thuộc hai ca
-        // với slotMinutes khác nhau.
-        if (session.getPtProfile() != null) {
-            lockPt(session.getPtProfile().getId());
-            PtSlotValidator.ResolvedSlot slot = ptSlotValidator.resolveSlot(
-                    session.getPtProfile().getId(), ticket.getGymBranch().getId(),
-                    date, session.getPtSlotStart(), session.getId(),
-                    // Ngày mới có thể thuộc ca khác với slotMinutes khác — vé quy
-                    // định bao nhiêu phút thì ngày mới cũng phải đúng ngần ấy.
-                    ticket.getMinutesPerDay());
-            session.setPtSlotEnd(slot.endTime());
+        String oldBranchName = session.getGymBranch().getName();
+        session.setGymBranch(targetBranch);
+        if (originalTrainer != null) {
+            LocalTime targetStart = slotStart != null || trainerChanged ? slotStart : oldStart;
+            if (targetStart == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chọn giờ tập với PT");
+            }
+            if (!LocalDateTime.of(date, targetStart).isAfter(now)) {
+                throw new BusinessException(ErrorCode.INVALID_STATE, "Chọn khung giờ chưa bắt đầu");
+            }
+            applyPt(ticket, session, ptId == null ? originalTrainerId : ptId, targetStart, date);
         }
         session.setSessionDate(date);
+        capacityValidator.assertAvailable(session);
         addonService.cancelPending(session);
-        if (ticket.getStartDate() != null && date.isBefore(ticket.getStartDate())) {
+        if (ticket.getKind() == TicketKind.DAY
+                || (ticket.getStartDate() != null && date.isBefore(ticket.getStartDate()))) {
             ticket.setStartDate(date);
         }
-        sessionLifecycle.recordNote(session, "Dời lịch " + oldDate + " -> " + date);
+        String from = oldStart == null ? oldDate.toString() : oldDate + " " + oldStart;
+        String to = session.getPtSlotStart() == null ? date.toString() : date + " " + session.getPtSlotStart();
+        String trainerChange = trainerChanged ? " (PT #" + originalTrainerId + " -> #" + ptId + ")" : "";
+        String branchChange = branchChanged ? " (" + oldBranchName + " → " + targetBranch.getName() + ")" : "";
+        sessionLifecycle.recordNote(session, "Dời lịch " + from + " -> " + to + trainerChange + branchChange);
         sessionRepository.save(session);
 
         notificationDispatcher.sessionRescheduled(session, oldDate);
+        if (trainerChanged) {
+            notificationDispatcher.sessionPtReleased(session.getId(), originalTrainer.getUser(), oldDate, oldStart);
+        }
         return TrainingSessionResponse.of(session);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PtSlotCellDto> rescheduleSlots(String customerUsername, Long sessionId, LocalDate date,
+                                              boolean includeAlternatives, Long branchId) {
+        TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        GymBranch targetBranch = rescheduleBranch(session, branchId);
+        LocalDateTime now = LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+        schedulingValidator.assertReschedulable(session.getTicket(), session, date, now, targetBranch);
+        if (session.getPtProfile() == null) return List.of();
+        Long requestedTrainer = includeAlternatives ? null : session.getPtProfile().getId();
+        return slotQueryService.gridForReschedule(targetBranch.getId(), requestedTrainer,
+                date, session.requiredPtMinutes(), sessionId).stream()
+                .filter(cell -> !cell.isTaken() && LocalDateTime.of(date, cell.getStartTime()).isAfter(now))
+                .toList();
+    }
+
+    private GymBranch rescheduleBranch(TrainingSession session, Long branchId) {
+        if (session.getGroupClass() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chọn một buổi lớp nhóm tương đương");
+        }
+        GymBranch current = session.getGymBranch();
+        if (branchId == null || branchId.equals(current.getId())) {
+            return current;
+        }
+        Long gymId = current.getGymProfile().getId();
+        return branchRepository.findById(branchId)
+                .filter(branch -> branch.isActive() && gymId.equals(branch.getGymProfile().getId()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "Chọn chi nhánh đang hoạt động trong cùng phòng gym"));
     }
 
     @Override
@@ -165,8 +230,20 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         addonService.lockForMutation(session);
         Ticket ticket = session.getTicket();
         assertEditableSession(session);
+        LocalDateTime now = LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+        if (session.getPtSlotStart() == null && !session.getSessionDate().isAfter(now.toLocalDate())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Đã quá hạn chỉnh sửa");
+        }
+        if (session.getPtSlotStart() != null && SessionSchedulingValidator.hasMissedRescheduleDeadline(session, now)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Cần dời lịch trước giờ bắt đầu buổi tập ít nhất 12 giờ");
+        }
+        if (!LocalDateTime.of(session.getSessionDate(), request.getSlotStart()).isAfter(now)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chọn khung giờ chưa bắt đầu");
+        }
 
+        addonService.cancelPending(session);
         applyPt(ticket, session, request.getPtId(), request.getSlotStart(), session.getSessionDate());
+        capacityValidator.assertAvailable(session);
         sessionLifecycle.recordNote(session, "Chọn PT #" + request.getPtId()
                 + " khung " + request.getSlotStart());
         sessionRepository.save(session);
@@ -180,20 +257,121 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TrainingSessionResponse rebookPt(String customerUsername, Long sessionId,
+            com.fitmatch.dto.ticket.RebookPtSessionRequest request) {
+        TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
+        Ticket ticket = session.getTicket();
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if (session.getStatus() != SessionStatus.PT_REBOOK_AVAILABLE
+                || ticket.getStatus() != com.fitmatch.common.enums.TicketStatus.ACTIVE
+                || (ticket.getExpiresAt() != null && ticket.getExpiresAt().isBefore(now))
+                || (ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.HELD
+                    && ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.NONE)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Lượt PT không còn đặt bù được hoặc vé cần được gia hạn");
+        }
+        if (!LocalDateTime.of(request.getDate(), request.getSlotStart()).isAfter(now)
+                || (ticket.getExpiresAt() != null && request.getDate().isAfter(ticket.getExpiresAt().toLocalDate()))) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chọn ca tương lai trong hạn dùng vé");
+        }
+        if (sessionRepository.existsByTicket_IdAndSessionDateAndStatusInAndIdNot(ticket.getId(),
+                request.getDate(), SessionSchedulingValidator.CONSUMING_STATUSES, sessionId)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Vé đã có buổi tập vào ngày này");
+        }
+        ticketTypeRepository.lockForScheduling(ticket.getTicketType().getId());
+        applyPt(ticket, session, request.getPtId(), request.getSlotStart(), request.getDate());
+        session.setSessionDate(request.getDate());
+        capacityValidator.assertAvailable(session);
+        clearSessionRecords(session);
+        sessionLifecycle.transition(session, SessionStatus.SCHEDULED, "Khách đặt bù lượt PT bị hủy");
+        addonService.cancelPending(session);
+        sessionRepository.save(session);
+        ptCancellationService.markReplaced(sessionId);
+        notificationDispatcher.sessionBooked(session);
+        return TrainingSessionResponse.of(session);
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TrainingSessionResponse rebookGymCancellation(String customerUsername, Long sessionId, LocalDate date,
+                                                         Long ptId, LocalTime slotStart) {
+        TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
+        Ticket ticket = session.getTicket();
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if (session.getStatus() != SessionStatus.CANCELLED_BY_GYM
+                || (ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.HELD
+                    && ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.NONE)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Buổi tập không còn lượt đặt bù do gym hủy.");
+        }
+        schedulingValidator.assertReplacementDate(ticket, date, now);
+        if (sessionRepository.existsByTicket_IdAndSessionDateAndStatusInAndIdNot(ticket.getId(), date,
+                SessionSchedulingValidator.CONSUMING_STATUSES, sessionId)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Vé đã có buổi tập vào ngày này");
+        }
+        if ((ptId == null) != (slotStart == null)
+                || (slotStart != null && !LocalDateTime.of(date, slotStart).isAfter(now))) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chọn PT và khung giờ bắt đầu còn trống.");
+        }
+        ticketTypeRepository.lockForScheduling(ticket.getTicketType().getId());
+        if (ptId != null) {
+            applyPt(ticket, session, ptId, slotStart, date);
+        } else {
+            session.setPtProfile(null);
+            session.setPtSlotStart(null);
+            session.setPtSlotEnd(null);
+        }
+        session.setSessionDate(date);
+        capacityValidator.assertAvailable(session);
+        clearSessionRecords(session);
+        session.setCancelRefundAmount(null);
+        sessionLifecycle.transition(session, SessionStatus.SCHEDULED, "Khách đặt bù buổi do gym hủy");
+        sessionRepository.save(session);
+        notificationDispatcher.sessionBooked(session);
+        return TrainingSessionResponse.of(session);
+    }
+
+    private static void clearSessionRecords(TrainingSession session) {
+        session.setPtAcknowledgedAt(null);
+        session.setGymAcknowledgedAt(null);
+        session.setCheckedInAt(null);
+        session.setCheckedOutAt(null);
+        session.setCheckedOutBy(null);
+        session.setAttendanceStatus(com.fitmatch.common.enums.AttendanceStatus.UNRECORDED);
+        session.setAttendanceRecordedAt(null);
+        session.setAttendanceRecordedBy(null);
+        session.setAttendanceReason(null);
+        session.setPtConfirmedAt(null);
+        session.setPtAttendanceStatus(com.fitmatch.common.enums.AttendanceStatus.UNRECORDED);
+        session.setPtConfirmedBy(null);
+        session.setEvidenceUrl(null);
+    }
+
+    @Override
     @Transactional
     public TrainingSessionResponse removePt(String customerUsername, Long sessionId) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
         addonService.lockForMutation(session);
         assertEditableSession(session);
+        if (!session.getSessionDate().isAfter(LocalDate.now(SessionSchedulingValidator.SCHEDULING_ZONE))) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chỉ bỏ PT trước ngày tập");
+        }
         if (session.getPtProfile() == null) {
             return TrainingSessionResponse.of(session);
         }
+        if (session.getPaidPtDurationMinutes() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Buổi tập đã mua thêm giờ PT. Hãy đổi ca hoặc hủy buổi để xử lý khoản thanh toán.");
+        }
+        addonService.cancelPending(session);
         // Không hoàn tiền: phụ phí PT được tính theo VÉ (mọi ngày) chứ không theo
         // từng buổi, nên bỏ PT một ngày không sinh khoản phải trả lại.
         Long removedPtId = session.getPtProfile().getId();
         session.setPtProfile(null);
         session.setPtSlotStart(null);
         session.setPtSlotEnd(null);
+        capacityValidator.assertAvailable(session);
         sessionLifecycle.recordNote(session, "Bỏ PT #" + removedPtId + " khỏi buổi tập");
         sessionRepository.save(session);
         return TrainingSessionResponse.of(session);
@@ -203,6 +381,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     @Transactional
     public TrainingSessionResponse checkIn(String customerUsername, Long sessionId) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        addonService.lockForMutation(session);
         // Check-in chỉ có nghĩa với buổi có PT: buổi tự tập là vé cả ngày, khách
         // vào lúc nào cũng được và không ai cần ghi nhận.
         if (session.getPtProfile() == null) {
@@ -213,14 +392,22 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Buổi tập không còn ở trạng thái đặt trước (hiện: " + session.getStatus() + ")");
         }
-        if (!session.getSessionDate().equals(LocalDate.now())) {
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if (!session.getSessionDate().equals(now.toLocalDate())) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Chỉ check-in được trong ngày tập (" + session.getSessionDate() + ")");
         }
+        if (session.getGroupClass() != null) groupClasses.requireCanAttend(session.getGroupClass(), now);
         if (session.getCheckedInAt() != null) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "Buổi tập đã được check-in");
         }
-        session.setCheckedInAt(LocalDateTime.now());
+        session.setCheckedInAt(now);
+        if (session.getAttendanceStatus() == com.fitmatch.common.enums.AttendanceStatus.UNRECORDED) {
+            session.setAttendanceStatus(com.fitmatch.common.enums.AttendanceStatus.PRESENT);
+            session.setAttendanceRecordedAt(session.getCheckedInAt());
+            session.setAttendanceRecordedBy(customerUsername);
+            session.setAttendanceReason("Customer check-in");
+        }
         // Buổi vẫn tiêu theo ngày (câu 9) — check-in KHÔNG đổi trạng thái.
         sessionLifecycle.recordNote(session, "Khách check-in");
         sessionRepository.save(session);
@@ -293,12 +480,17 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         lockPt(ptId);
 
         PtSlotValidator.ResolvedSlot slot = ptSlotValidator.resolveSlot(
-                ptId, ticket.getGymBranch().getId(), date, slotStart, session.getId(),
-                ticket.getMinutesPerDay());
-        PtProfile pt = ptProfileRepository.findById(ptId)
-                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
+                ptId, session.getGymBranch().getId(), date, slotStart, session.getId(),
+                session.requiredPtMinutes());
+        PtProfile pt = session.getPtProfile();
+        if (pt == null || !ptId.equals(pt.getId())) {
+            pt = ptProfileRepository.findById(ptId)
+                    .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
+        }
 
         session.setPtProfile(pt);
+        session.setPtAcknowledgedAt(null);
+        session.setGymAcknowledgedAt(null);
         session.setPtSlotStart(slot.startTime());
         // Giờ kết thúc do CHUỖI CA quyết — khách chỉ chọn giờ bắt đầu, còn buổi
         // dài bao nhiêu thì vé nói (minutesPerDay) và chuỗi slot phải khớp đủ.
@@ -351,6 +543,7 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
             ticketRepository.save(ticket);
             walletService.refundToCustomerForTicket(ticket.getGymProfile().getId(),
                     ticket.getCustomer(), ticket.getId(), refund);
+            loyaltyService.reconcileEarnedPoints(ticket, ticket.remainingBasePaid());
         }
 
         session.setCancelRefundAmount(refund.add(addonRefund));
@@ -397,6 +590,10 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
      */
     private String cancelBlocker(TrainingSession session) {
         Ticket ticket = session.getTicket();
+        if (session.getGroupClass() != null) return "Liên hệ phòng gym hoặc chọn đổi suất lớp nhóm.";
+        if (session.getCheckedInAt() != null || session.getCheckedOutAt() != null) {
+            return "Buổi tập đã điểm danh, không thể hủy.";
+        }
         if (session.getStatus() != SessionStatus.SCHEDULED) {
             return "Buổi tập không còn ở trạng thái đặt trước (hiện: " + session.getStatus() + ")";
         }
@@ -428,6 +625,9 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     }
 
     private void assertEditableSession(TrainingSession session) {
+        if (session.getGroupClass() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "PT được phân công cho cả lớp");
+        }
         if (session.getTicket().getStatus() != com.fitmatch.common.enums.TicketStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "Vé không còn ở trạng thái sử dụng được");
         }
@@ -437,10 +637,6 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         if (session.getStatus() != SessionStatus.SCHEDULED) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Buổi tập không còn ở trạng thái đặt trước (hiện: " + session.getStatus() + ")");
-        }
-        if (!session.getSessionDate().isAfter(LocalDate.now())) {
-            throw new BusinessException(ErrorCode.INVALID_STATE,
-                    "Đã quá hạn chỉnh sửa (hạn là 00:00 ngày " + session.getSessionDate() + ")");
         }
     }
 

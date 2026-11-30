@@ -72,6 +72,10 @@ public class TrainingSession extends BaseEntity {
     @JoinColumn(name = "gym_branch_id", nullable = false)
     private GymBranch gymBranch;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "group_class_id")
+    private GroupClass groupClass;
+
     /** Thứ tự ngày trong vé, 1..dayCount. Vé DAY luôn = 1. */
     @Column(name = "day_index", nullable = false)
     private Integer dayIndex;
@@ -90,6 +94,13 @@ public class TrainingSession extends BaseEntity {
     @Column(name = "pt_slot_end")
     private LocalTime ptSlotEnd;
 
+    @Column(name = "paid_pt_duration_minutes")
+    private Integer paidPtDurationMinutes;
+
+    public Integer requiredPtMinutes() {
+        return paidPtDurationMinutes != null ? paidPtDurationMinutes : ticket.getMinutesPerDay();
+    }
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     @Builder.Default
@@ -102,9 +113,38 @@ public class TrainingSession extends BaseEntity {
     @Column(name = "checked_in_at")
     private LocalDateTime checkedInAt;
 
+    @Column(name = "checked_out_at")
+    private LocalDateTime checkedOutAt;
+
+    @Column(name = "checked_out_by", length = 255)
+    private String checkedOutBy;
+
+    @Column(name = "pt_acknowledged_at")
+    private LocalDateTime ptAcknowledgedAt;
+
+    @Column(name = "gym_acknowledged_at")
+    private LocalDateTime gymAcknowledgedAt;
+
     /** Câu 31/33: gym xác nhận PT có đến. Không chặn tiền, chỉ để lại bằng chứng. */
     @Column(name = "pt_confirmed_at")
     private LocalDateTime ptConfirmedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pt_attendance_status", nullable = false, length = 20)
+    @Builder.Default
+    private com.fitmatch.common.enums.AttendanceStatus ptAttendanceStatus =
+            com.fitmatch.common.enums.AttendanceStatus.UNRECORDED;
+
+    public boolean canConfirmPtAttendance(LocalDateTime now) {
+        if (ptProfile == null || ptConfirmedAt != null
+                || ptAttendanceStatus != com.fitmatch.common.enums.AttendanceStatus.UNRECORDED || sessionDate == null
+                || (status != SessionStatus.SCHEDULED && status != SessionStatus.DONE)) {
+            return false;
+        }
+        return sessionDate.isBefore(now.toLocalDate())
+                || (sessionDate.equals(now.toLocalDate())
+                    && (ptSlotStart == null || !ptSlotStart.isAfter(now.toLocalTime())));
+    }
 
     @Column(name = "pt_confirmed_by", length = 255)
     private String ptConfirmedBy;
@@ -112,6 +152,23 @@ public class TrainingSession extends BaseEntity {
     /** Ảnh bằng chứng buổi tập (thay session_notes đã bỏ ở câu 19). */
     @Column(name = "evidence_url", length = 500)
     private String evidenceUrl;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "attendance_status", nullable = false, length = 20)
+    @Builder.Default
+    private com.fitmatch.common.enums.AttendanceStatus attendanceStatus = com.fitmatch.common.enums.AttendanceStatus.UNRECORDED;
+
+    private LocalDateTime attendanceRecordedAt;
+    private String attendanceRecordedBy;
+
+    @Column(length = 500)
+    private String attendanceReason;
+
+    @Column(length = 2000)
+    private String customerNote;
+
+    @Column(length = 2000)
+    private String ptNote;
 
     /**
      * V94: số tiền đã hoàn khi khách huỷ đúng buổi này. Null = chưa huỷ; 0 =

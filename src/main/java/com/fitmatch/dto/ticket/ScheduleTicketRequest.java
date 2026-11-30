@@ -1,6 +1,8 @@
 package com.fitmatch.dto.ticket;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -40,7 +42,7 @@ public class ScheduleTicketRequest {
 
     /** Vé PACKAGE có PT: gán PT cho từng ngày. Bỏ trống ngày nào cũng được. */
     @Valid
-    private List<DayPt> days;
+    private List<@NotNull DayPt> days;
 
     @Getter
     @Setter
@@ -49,8 +51,11 @@ public class ScheduleTicketRequest {
     @AllArgsConstructor
     public static class DayPt {
         /** 1..dayCount. */
+        @NotNull @Positive
         private Integer dayIndex;
+        @NotNull @Positive
         private Long ptId;
+        @NotNull
         private LocalTime slotStart;
     }
 }

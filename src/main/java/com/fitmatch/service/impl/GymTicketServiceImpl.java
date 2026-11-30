@@ -1,5 +1,6 @@
 package com.fitmatch.service.impl;
 
+import com.fitmatch.common.enums.AttendanceStatus;
 import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.common.response.PageResponse;
@@ -39,6 +40,77 @@ import java.util.TreeMap;
 @Service
 @RequiredArgsConstructor
 public class GymTicketServiceImpl implements GymTicketService {
+    private final com.fitmatch.service.SessionPtAddonService addonService;
+    private final com.fitmatch.service.TicketSchedulingService schedulingService;
+
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public TrainingSessionResponse cancel(String gymUsername, Long sessionId, String reason) {
+        gymProfileResolver.requireApprovedGym(gymUsername);
+        TrainingSession session = sessionRepository.findByIdAndTicket_GymProfile_User_Username(sessionId, gymUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Training session", sessionId));
+        addonService.lockForMutation(session);
+        if (session.getGroupClass() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Quản lý đăng ký tại buổi lớp nhóm");
+        }
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        Ticket ticket = session.getTicket();
+        if (session.getStatus() != SessionStatus.SCHEDULED || session.getCheckedInAt() != null
+                || session.getAttendanceStatus() != com.fitmatch.common.enums.AttendanceStatus.UNRECORDED
+                || session.getSessionDate().isBefore(now.toLocalDate())
+                || (session.getSessionDate().equals(now.toLocalDate()) && session.getPtSlotStart() != null
+                    && !session.getPtSlotStart().isAfter(now.toLocalTime()))) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chỉ hủy được buổi tập chưa bắt đầu và chưa điểm danh.");
+        }
+        if (ticket.getStatus() != com.fitmatch.common.enums.TicketStatus.ACTIVE
+                || (ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.HELD
+                    && ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.NONE)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Vé đang được xử lý hoặc không còn hiệu lực.");
+        }
+        if (reason == null || reason.isBlank() || reason.length() > 300) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Nhập lý do hủy từ 1 đến 300 ký tự.");
+        }
+
+        session.setCancelRefundAmount(addonService.refundSession(session, java.math.BigDecimal.valueOf(100)));
+        sessionLifecycle.transition(session, SessionStatus.CANCELLED_BY_GYM, reason.strip());
+        sessionRepository.save(session);
+        notificationDispatcher.sessionCancelledByGym(session);
+        if (session.getPtProfile() != null) {
+            notificationDispatcher.sessionPtReleased(sessionId, session.getPtProfile().getUser(),
+                    session.getSessionDate(), session.getPtSlotStart());
+        }
+        return TrainingSessionResponse.of(session);
+    }
+
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public TrainingSessionResponse reassignPt(String gymUsername, Long sessionId,
+            com.fitmatch.dto.ticket.UpdateSessionPtRequest request) {
+        gymProfileResolver.requireApprovedGym(gymUsername);
+        var session = sessionRepository.findByIdAndTicket_GymProfile_User_Username(sessionId, gymUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Training session", sessionId));
+        var result = schedulingService.setPt(session.getTicket().getCustomer().getUsername(), sessionId, request);
+        sessionLifecycle.recordNote(session, "Gym " + gymUsername + " reassigned trainer to " + request.getPtId());
+        return result;
+    }
+
+    @Override
+    @Transactional
+    public TrainingSessionResponse acknowledge(String gymUsername, Long sessionId) {
+        gymProfileResolver.requireApprovedGym(gymUsername);
+        TrainingSession session = sessionRepository.findByIdAndTicket_GymProfile_User_Username(sessionId, gymUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Training session", sessionId));
+        addonService.lockForMutation(session);
+        if (session.getStatus() != SessionStatus.SCHEDULED) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Buổi tập không còn chờ xác nhận lịch");
+        }
+        if (session.getGymAcknowledgedAt() == null) {
+            session.setGymAcknowledgedAt(LocalDateTime.now());
+            sessionLifecycle.recordNote(session, "Gym xác nhận đã nhận lịch");
+            sessionRepository.save(session);
+        }
+        return TrainingSessionResponse.of(session);
+    }
 
     /** Trần khoảng ngày một lần hỏi — chặn client vô tình kéo cả năm. */
     private static final int MAX_RANGE_DAYS = 92;
@@ -47,6 +119,7 @@ public class GymTicketServiceImpl implements GymTicketService {
     private final TicketRepository ticketRepository;
     private final GymBranchRepository gymBranchRepository;
     private final GymProfileResolver gymProfileResolver;
+    private final com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
     private final SessionLifecycle sessionLifecycle;
     private final NotificationDispatcher notificationDispatcher;
 
@@ -66,7 +139,8 @@ public class GymTicketServiceImpl implements GymTicketService {
         }
         sessionRepository
                 .findByGymBranch_IdAndSessionDateBetweenAndStatusInOrderBySessionDateAscPtSlotStartAsc(
-                        branchId, from, to, List.of(SessionStatus.SCHEDULED, SessionStatus.DONE))
+                        branchId, from, to, List.of(SessionStatus.SCHEDULED, SessionStatus.DONE, SessionStatus.CANCELLED_BY_GYM))
+                .stream().filter(session -> session.getGroupClass() == null)
                 .forEach(s -> byDate.computeIfAbsent(s.getSessionDate(), k -> new ArrayList<>())
                         .add(GymCalendarDayResponse.Entry.of(s)));
 
@@ -111,23 +185,37 @@ public class GymTicketServiceImpl implements GymTicketService {
         TrainingSession session = sessionRepository
                 .findByIdAndTicket_GymProfile_User_Username(sessionId, gymUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Training session", sessionId));
+        addonService.lockForMutation(session);
 
         if (session.getPtProfile() == null) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Buổi tập này không có PT để xác nhận");
         }
-        if (session.getPtConfirmedAt() != null) {
+        if (session.getPtConfirmedAt() != null || session.getPtAttendanceStatus() != AttendanceStatus.UNRECORDED) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "Buổi tập đã được xác nhận");
         }
-        // Cố ý KHÔNG kiểm trạng thái buổi: gym thường xác nhận sau khi buổi đã
-        // DONE. Đây là ghi nhận bằng chứng, không phải điều khiển vòng đời.
-        session.setPtConfirmedAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if (!session.canConfirmPtAttendance(now)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Attendance can only be confirmed from session start");
+        }
+        if (request.getStatus() != AttendanceStatus.PRESENT && request.getStatus() != AttendanceStatus.ABSENT) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chọn có mặt hoặc vắng mặt cho PT");
+        }
+        if (request.getStatus() == AttendanceStatus.ABSENT && session.getSessionDate().equals(now.toLocalDate())
+                && session.getPtSlotEnd() != null && now.toLocalTime().isBefore(session.getPtSlotEnd())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chỉ điểm danh PT vắng mặt sau khi hết giờ tập");
+        }
+        if (request.getStatus() == AttendanceStatus.PRESENT) {
+            privateDocuments.requireOwnedAttendanceImage(gymUsername, request.getEvidenceUrl());
+            session.setPtConfirmedAt(now);
+            session.setEvidenceUrl(request.getEvidenceUrl());
+        }
+        session.setPtAttendanceStatus(request.getStatus());
         session.setPtConfirmedBy(gymUsername);
-        session.setEvidenceUrl(request.getEvidenceUrl());
-        sessionLifecycle.recordNote(session, "Gym xác nhận PT có mặt kèm ảnh");
+        sessionLifecycle.recordNote(session, "Gym recorded PT attendance: " + request.getStatus());
         sessionRepository.save(session);
 
-        notificationDispatcher.ptSessionConfirmed(session);
+        notificationDispatcher.sessionAttendanceRecorded(session, true);
         log.info("Gym {} confirmed PT attendance for session {}", gymUsername, sessionId);
         return TrainingSessionResponse.of(session);
     }

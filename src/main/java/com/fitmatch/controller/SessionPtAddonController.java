@@ -17,8 +17,12 @@ import java.util.List;
 @PreAuthorize("hasRole('CUSTOMER')")
 public class SessionPtAddonController {
     private final SessionPtAddonService service;
-    public record Selection(@NotNull @Positive Long ptId, @NotNull LocalTime slotStart, java.math.BigDecimal expectedAmount) {
-        SessionPtAddonService.Request request() { return new SessionPtAddonService.Request(ptId, slotStart); }
+    public record Selection(@NotNull @Positive Long ptId, @NotNull LocalTime slotStart, @Min(0) @Max(4) int extraHours,
+                            @Min(0) @Max(4) int extraBlocks,
+                            java.math.BigDecimal expectedAmount) {
+        SessionPtAddonService.Request request() {
+            return new SessionPtAddonService.Request(ptId, slotStart, extraHours, extraBlocks);
+        }
     }
     @PostMapping("/sessions/{id}/pt-addons/quote")
     public ApiResponse<SessionPtAddonService.Quote> quote(@AuthenticationPrincipal UserDetails user, @PathVariable Long id, @Valid @RequestBody Selection selection) {

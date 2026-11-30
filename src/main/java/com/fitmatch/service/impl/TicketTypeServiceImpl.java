@@ -2,6 +2,7 @@ package com.fitmatch.service.impl;
 
 import com.fitmatch.common.enums.CatalogStatus;
 import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.common.enums.TicketKind;
 import com.fitmatch.dto.ticket.MarketplaceTicketTypeResponse;
 import com.fitmatch.dto.ticket.TicketTypeRequest;
@@ -14,6 +15,7 @@ import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
 import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.TicketTypeRepository;
+import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.TicketTypeService;
 import com.fitmatch.service.support.GymProfileResolver;
 import com.fitmatch.service.support.GymPricingPolicy;
@@ -23,6 +25,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.util.HashSet;
@@ -40,6 +43,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
     private final GymBranchRepository gymBranchRepository;
     private final GymProfileResolver gymProfileResolver;
     private final GymPricingPolicy gymPricingPolicy;
+    private final TrainingSessionRepository sessionRepository;
 
     @Override
     @Transactional
@@ -91,19 +95,20 @@ public class TicketTypeServiceImpl implements TicketTypeService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deactivate(String username, Long id) {
-        TicketType type = requireOwned(username, id);
-        type.setActive(false);
-        type.setStatus(CatalogStatus.HIDDEN);
-        ticketTypeRepository.save(type);
-        log.info("Gym {} deactivated ticket type {}", username, id);
+        changeStatus(username, id, CatalogStatus.HIDDEN);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketTypeResponse updateCatalogStatus(String username, Long id, CatalogStatus status) {
-        TicketType type = requireOwned(username, id);
+        return TicketTypeResponse.of(changeStatus(username, id, status));
+    }
+
+    private TicketType changeStatus(String username, Long id, CatalogStatus status) {
+        TicketType type = ticketTypeRepository.lockOwned(id, username)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket type", id));
         if (type.getStatus() == CatalogStatus.ARCHIVED) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "An ARCHIVED ticket type cannot change status");
@@ -111,10 +116,15 @@ public class TicketTypeServiceImpl implements TicketTypeService {
         if (status == CatalogStatus.PUBLISHED) {
             gymPricingPolicy.validate(type.getPrice(), type.getPtSurchargePerDay());
         }
+        if ((status == CatalogStatus.HIDDEN || status == CatalogStatus.ARCHIVED)
+                && sessionRepository.existsByTicket_TicketType_IdAndStatus(id, SessionStatus.SCHEDULED)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Gói tập còn lịch đã đặt. Hãy xử lý các lịch này trước khi ẩn hoặc lưu trữ gói.");
+        }
         type.setStatus(status);
         type.setActive(status == CatalogStatus.PUBLISHED);
         log.info("Gym {} set ticket type {} catalog status to {}", username, id, status);
-        return TicketTypeResponse.of(ticketTypeRepository.save(type));
+        return ticketTypeRepository.save(type);
     }
 
     @Override
@@ -133,7 +143,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
         }
         return ticketTypeRepository
                 .findDistinctByBranches_GymBranch_IdAndStatusAndActiveTrue(branchId, CatalogStatus.PUBLISHED)
-                .stream().map(TicketTypeResponse::of).toList();
+                .stream().map(TicketTypeResponse::ofPublic).toList();
     }
 
     @Override

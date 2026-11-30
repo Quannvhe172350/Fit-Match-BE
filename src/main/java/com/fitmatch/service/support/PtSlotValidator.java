@@ -45,6 +45,7 @@ import java.util.Set;
 @Component
 @RequiredArgsConstructor
 public class PtSlotValidator {
+    private final com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
 
     /** Buổi đang giữ chỗ của PT — buổi đã huỷ thì trả lại khung giờ. */
     public static final Set<SessionStatus> HOLDING_STATUSES =
@@ -97,6 +98,17 @@ public class PtSlotValidator {
     public ResolvedSlot resolveSlot(Long ptId, Long branchId, LocalDate date,
                                     LocalTime slotStart, Long excludeSessionId,
                                     Integer requiredMinutes) {
+        return resolveSlot(ptId, branchId, date, slotStart, excludeSessionId, requiredMinutes, null);
+    }
+
+    public ResolvedSlot resolveGroupSlot(Long ptId, Long branchId, LocalDate date,
+                                        LocalTime slotStart, int requiredMinutes, Long excludeGroupId) {
+        return resolveSlot(ptId, branchId, date, slotStart, null, requiredMinutes, excludeGroupId);
+    }
+
+    private ResolvedSlot resolveSlot(Long ptId, Long branchId, LocalDate date,
+                                     LocalTime slotStart, Long excludeSessionId,
+                                     Integer requiredMinutes, Long excludeGroupId) {
         List<String> reasons = new ArrayList<>();
 
         PtProfile pt = ptProfileRepository.findById(ptId).orElseThrow(() ->
@@ -121,7 +133,8 @@ public class PtSlotValidator {
             if (isOnApprovedLeave(ptId, date, slot)) {
                 reasons.add("PT đã được duyệt nghỉ vào khung giờ này");
             }
-            if (overlapsExistingSession(ptId, date, slot, excludeSessionId)) {
+            if (overlapsExistingSession(ptId, date, slot, excludeSessionId)
+                    || overlapsGroupClass(ptId, date, slot.startTime(), slot.endTime(), excludeGroupId)) {
                 reasons.add("Khung giờ này của PT đã có người đặt");
             }
         }
@@ -171,6 +184,9 @@ public class PtSlotValidator {
      * theo phạm vi CA chỉ phủ đúng ca của nó, mà chuỗi thì có thể nằm ở hai ca.
      */
     public boolean isOnApprovedLeave(Long ptId, LocalDate date, ResolvedSlot slot) {
+        if (cancellationRepository.blocksSlot(ptId, date, slot.startTime(), slot.endTime())) {
+            return true;
+        }
         List<PtLeaveRequest> leaves = leaveRequestRepository.findOverlapping(
                 ptId, Set.of(LeaveStatus.APPROVED), date, date);
         return slot.slots().stream().anyMatch(part ->
@@ -185,6 +201,13 @@ public class PtSlotValidator {
      * thật — buổi 08:00–10:00 và buổi 09:00–10:00 không trùng mốc bắt đầu nhưng
      * PT thì không thể dạy cả hai.
      */
+    private boolean overlapsGroupClass(Long ptId, LocalDate date, LocalTime start, LocalTime end,
+                                       Long excludeGroupId) {
+        return trainingSessionRepository.occupyingGroupClasses(List.of(ptId), date, date).stream()
+                .filter(group -> !group.getId().equals(excludeGroupId))
+                .anyMatch(group -> slotResolver.overlaps(start, end, group.getStartTime(), group.getEndTime()));
+    }
+
     public boolean overlapsExistingSession(Long ptId, LocalDate date, ResolvedSlot slot,
                                            Long excludeSessionId) {
         if (addonRepository.findByPtProfile_IdAndSessionDateAndStatusAndHoldExpiresAtAfter(

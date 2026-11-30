@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @EnabledIfEnvironmentVariable(named = "FITMATCH_SLOT_TEST_URL", matches = "jdbc:mariadb://127\\.0\\.0\\.1:.*")
 class CancelledPtSlotMigrationTest {
     @Test
-    void migrationReleasesBothCancellationStatusesAndStillRejectsDuplicateBookings() throws Exception {
+    void migrationReleasesCancellationStatusesAndStillRejectsDuplicateBookings() throws Exception {
         try (var connection = DriverManager.getConnection(System.getenv("FITMATCH_SLOT_TEST_URL"), "root", "");
              var sql = connection.createStatement()) {
             sql.execute("create temporary table training_sessions (id bigint primary key, "
@@ -32,7 +32,7 @@ class CancelledPtSlotMigrationTest {
                     + "(3, 11, '2026-12-01', '08:00', 'SCHEDULED', default)")).isInstanceOf(SQLException.class);
             sql.execute("update training_sessions set status = 'CANCELLED' where id = 2");
             sql.execute("insert into training_sessions values (3, 11, '2026-12-01', '08:00', 'SCHEDULED', default)");
-            sql.execute("insert into training_sessions values (4, 12, '2026-12-01', '08:00', 'SCHEDULED', default)");
+            sql.execute("insert into training_sessions values (4, 11, '2026-12-01', '08:00', 'CANCELLED_BY_GYM', default)");
             sql.execute("insert into training_sessions values (5, null, '2026-12-01', null, 'SCHEDULED', default)");
             sql.execute("insert into training_sessions values (6, null, '2026-12-01', null, 'SCHEDULED', default)");
             try (var rows = sql.executeQuery("select count(*) from training_sessions")) {

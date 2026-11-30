@@ -87,7 +87,8 @@ public class MarketplaceServiceImpl implements MarketplaceService {
                         ptProfileId, PtStatus.ACTIVE, VerificationStatus.APPROVED)
                 .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptProfileId));
         List<CertificationResponse> certs = ptCertificationRepository.findByPtProfile_Id(ptProfileId).stream()
-                .map(CertificationResponse::of).toList();
+                .filter(cert -> cert.getReviewStatus() == VerificationStatus.APPROVED)
+                .map(CertificationResponse::publicOf).toList();
         var rating = ratingAggregator.forPt(ptProfileId);
         var response = PtPublicProfileResponse.of(profile, certs, rating.average(), rating.count());
         response.setAvatarUrl(ptAvatarResolver.urlOf(ptProfileId));

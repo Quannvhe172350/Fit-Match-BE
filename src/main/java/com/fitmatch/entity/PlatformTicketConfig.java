@@ -28,6 +28,10 @@ import lombok.Setter;
 @Builder
 public class PlatformTicketConfig extends BaseEntity {
 
+    public static final int MAX_EXPIRY_DAYS = 3650;
+    // A package can include both its purchase date and its last valid date.
+    public static final int MAX_PACKAGE_DAYS = MAX_EXPIRY_DAYS + 1;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

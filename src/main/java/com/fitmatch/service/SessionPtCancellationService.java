@@ -1,17 +1,31 @@
 package com.fitmatch.service;
 
 import com.fitmatch.dto.ticket.SessionPtCancellationDto;
+import com.fitmatch.common.response.PageResponse;
+import com.fitmatch.entity.PtLeaveRequest;
+import com.fitmatch.entity.TrainingSession;
+import org.springframework.data.domain.Pageable;
 
 import java.util.List;
 
-/**
- * Quyết định §4.1: buổi tập mất PT vì đơn nghỉ được duyệt — KHÁCH quyết đổi PT
- * hay nhận hoàn phụ phí PT của ngày đó.
- */
+/** PT hủy ca, khách đặt bù và vận hành xem xét gia hạn. Giữ hỗ trợ dữ liệu hoàn phụ phí cũ. */
 public interface SessionPtCancellationService {
 
     /** Các quyết định còn treo của khách đang đăng nhập. */
     List<SessionPtCancellationDto> myPending(String customerUsername);
+
+    SessionPtCancellationDto cancelByPt(String ptUsername, Long sessionId,
+            com.fitmatch.dto.ticket.PtSessionCancellationRequest request);
+
+    void restoreForLeave(PtLeaveRequest leave, TrainingSession session);
+
+    PageResponse<SessionPtCancellationDto> gymHistory(String gymUsername, Pageable pageable);
+
+    SessionPtCancellationDto requestExtension(String username, Long sessionId, String reason);
+
+    PageResponse<SessionPtCancellationDto> extensionRequests(Pageable pageable);
+
+    SessionPtCancellationDto decideExtension(Long id, boolean approved, int days, String note, String actor);
 
     /**
      * Khách chọn nhận hoàn tiền thay vì đổi PT. Hoàn đúng phụ phí PT của MỘT

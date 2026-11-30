@@ -72,8 +72,8 @@ public class MarketplaceGeocodingController {
                     + "Lỗi: 404 không có địa chỉ khớp, 409 khi tính năng chưa được bật.")
     @GetMapping("/reverse")
     public ResponseEntity<ApiResponse<GeocodeResponse>> reverse(
-            @RequestParam @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal lat,
-            @RequestParam @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal lng) {
+            @RequestParam @DecimalMin("-90.0") @DecimalMax("90.0") @jakarta.validation.constraints.Digits(integer = 3, fraction = 14) BigDecimal lat,
+            @RequestParam @DecimalMin("-180.0") @DecimalMax("180.0") @jakarta.validation.constraints.Digits(integer = 3, fraction = 14) BigDecimal lng) {
         requireEnabled();
         return ResponseEntity.ok(ApiResponse.success(geocodingService.reverseGeocode(lat, lng)
                 .map(GeocodeResponse::of)

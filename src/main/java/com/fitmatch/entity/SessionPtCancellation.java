@@ -20,20 +20,11 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 
-/**
- * Một buổi tập vừa bị mất PT vì đơn nghỉ được duyệt, và KHÁCH còn một quyết
- * định treo: chọn PT thay thế, hay nhận hoàn phụ phí PT của đúng ngày đó
- * (quyết định §4.1).
- *
- * <p>Đây là trạng thái của QUYẾT ĐỊNH, không phải của buổi tập. Buổi vẫn
- * SCHEDULED suốt quá trình: vé có giá trị CẢ NGÀY nên khách mất PT chứ không
- * mất quyền vào tập. Nhờ vậy {@code SessionStatus} giữ nguyên ba giá trị —
- * thêm giá trị thứ tư sẽ lan vào {@code SessionLifecycle},
- * {@code session_status_history}, mọi bộ lọc FE và cả {@code markUsedUpIfComplete}.
- */
+/** Lưu ca bị PT hủy, lý do, trách nhiệm và quá trình đặt bù hoặc gia hạn. */
 @Entity
 @Table(name = "session_pt_cancellations", indexes = {
         @Index(name = "idx_session_ptcancel_session", columnList = "training_session_id,status"),
@@ -46,6 +37,9 @@ import java.time.LocalTime;
 @Builder
 public class SessionPtCancellation extends BaseEntity {
 
+    @jakarta.persistence.Version
+    private long version;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -54,8 +48,8 @@ public class SessionPtCancellation extends BaseEntity {
     @JoinColumn(name = "training_session_id", nullable = false)
     private TrainingSession trainingSession;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "leave_request_id", nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "leave_request_id")
     private PtLeaveRequest leaveRequest;
 
     /**
@@ -71,6 +65,42 @@ public class SessionPtCancellation extends BaseEntity {
 
     @Column(name = "former_slot_end")
     private LocalTime formerSlotEnd;
+
+    @Column(name = "former_session_date")
+    private LocalDate formerSessionDate;
+
+    @Column(name = "cancellation_reason", length = 1000)
+    private String cancellationReason;
+
+    @Column(name = "late_cancellation")
+    private Boolean lateCancellation;
+
+    @Column(name = "proposed_date")
+    private LocalDate proposedDate;
+
+    @Column(name = "proposed_slot_start")
+    private LocalTime proposedSlotStart;
+
+    @Column(name = "extension_status", length = 20)
+    private String extensionStatus;
+
+    @Column(name = "extension_reason", length = 1000)
+    private String extensionReason;
+
+    @Column(name = "extension_requested_at")
+    private LocalDateTime extensionRequestedAt;
+
+    @Column(name = "extension_days")
+    private Integer extensionDays;
+
+    @Column(name = "extension_decision", length = 1000)
+    private String extensionDecision;
+
+    @Column(name = "extension_reviewed_by", length = 255)
+    private String extensionReviewedBy;
+
+    @Column(name = "extension_reviewed_at")
+    private LocalDateTime extensionReviewedAt;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)

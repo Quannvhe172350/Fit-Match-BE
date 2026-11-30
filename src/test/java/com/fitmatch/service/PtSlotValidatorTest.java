@@ -60,6 +60,7 @@ class PtSlotValidatorTest {
     @Mock private TrainingSessionRepository trainingSessionRepository;
     /** Toán học slot là logic thuần, mock nó chỉ làm test kiểm chính cái mock. */
     @Spy private ShiftSlotResolver slotResolver = new ShiftSlotResolver();
+    @Mock private com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
     @InjectMocks private PtSlotValidator validator;
     @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 

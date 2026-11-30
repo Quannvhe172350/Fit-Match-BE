@@ -15,6 +15,32 @@ import java.util.Optional;
 @Repository
 public interface TrainingSessionRepository extends JpaRepository<TrainingSession, Long> {
 
+    @Query("""
+            select g from GroupClass g
+            where g.ptProfile.id in :ptIds and g.classDate between :from and :to
+                and g.state <> com.fitmatch.entity.GroupClass$State.CANCELLED
+            """)
+    List<com.fitmatch.entity.GroupClass> occupyingGroupClasses(Collection<Long> ptIds, LocalDate from, LocalDate to);
+
+    @Query("""
+            select p from PaymentOrder p join fetch p.ticket t join fetch t.groupClass g
+            where g.gymBranch.id = :branchId and g.classDate = :date
+                and t.status = com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT
+                and p.status = com.fitmatch.common.enums.PaymentStatus.PENDING and p.expiresAt > :now
+            """)
+    List<com.fitmatch.entity.PaymentOrder> pendingGroupCapacity(Long branchId, LocalDate date,
+                                                             java.time.LocalDateTime now);
+
+    long countByGroupClass_IdAndStatusIn(Long groupId, List<SessionStatus> statuses);
+
+    boolean existsByGroupClass_Id(Long groupId);
+
+    boolean existsByGroupClass_IdAndTicket_Customer_IdAndStatusIn(Long groupId, Long customerId,
+                                                                 List<SessionStatus> statuses);
+
+    List<TrainingSession> findByGroupClass_IdAndStatusInOrderById(Long groupId, List<SessionStatus> statuses);
+
+
     List<TrainingSession> findByTicket_IdOrderByDayIndexAsc(Long ticketId);
 
     @Query("select coalesce(max(s.dayIndex), 0) from TrainingSession s where s.ticket.id = :ticketId")
@@ -32,7 +58,19 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
 
     Optional<TrainingSession> findByIdAndTicket_Customer_Username(Long id, String username);
 
+    Optional<TrainingSession> findByIdAndPtProfile_User_Username(Long id, String username);
+
+    boolean existsByTicket_IdAndSessionDateAndStatusInAndIdNot(
+            Long ticketId, LocalDate sessionDate, Collection<SessionStatus> statuses, Long excludedId);
+
     Optional<TrainingSession> findByIdAndTicket_GymProfile_User_Username(Long id, String username);
+
+    boolean existsByTicket_TicketType_IdAndStatus(Long ticketTypeId, SessionStatus status);
+
+    boolean existsByTicket_IdAndStatus(Long ticketId, SessionStatus status);
+
+    @Query("select count(h) > 0 from SessionStatusHistory h where h.session.ticket.id = :ticketId and h.toStatus = :status")
+    boolean hasStatusInHistory(@Param("ticketId") Long ticketId, @Param("status") SessionStatus status);
 
     /** Số ngày của vé đã được đặt (không tính ngày bị huỷ) — chặn đặt vượt dayCount. */
     long countByTicket_IdAndStatusNot(Long ticketId, SessionStatus status);
@@ -88,12 +126,15 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
     /** UC-023: thống kê hiệu suất PT — số buổi đã dạy xong / bị huỷ. */
     long countByPtProfile_IdAndStatus(Long ptProfileId, SessionStatus status);
 
+    long countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+            Long ptProfileId, Long branchId, SessionStatus status, LocalDate from);
+
     /** P1-17: không cho tắt chi nhánh khi còn buổi tập đã đặt trong tương lai. */
-    long countByGymBranch_IdAndStatusAndSessionDateGreaterThanEqual(
+    long countByGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
             Long branchId, SessionStatus status, LocalDate from);
 
     /** Guard gỡ PT khỏi chi nhánh / thu hẹp lịch rảnh: PT còn buổi tương lai không. */
-    long countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(
+    long countByPtProfile_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
             Long ptProfileId, SessionStatus status, LocalDate from);
 
     /** Guard thu hẹp lịch rảnh: buổi tương lai của PT, để đối chiếu khung giờ còn khai. */
