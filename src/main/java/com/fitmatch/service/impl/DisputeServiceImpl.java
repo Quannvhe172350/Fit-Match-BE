@@ -37,8 +37,11 @@ public class DisputeServiceImpl implements DisputeService {
 
     private final DisputeRepository disputeRepository;
     private final DisputeEvidenceRepository evidenceRepository;
+    private final com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
     private final UserRepository userRepository;
     private final DisputeFinancialApplier financialApplier;
+    private final com.fitmatch.service.TicketRefundService ticketRefundService;
+    private final jakarta.persistence.EntityManager entityManager;
     private final AuditService auditService;
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
 
@@ -50,14 +53,20 @@ public class DisputeServiceImpl implements DisputeService {
     @Transactional
     public DisputeEvidenceResponse addEvidence(String username, Long disputeId, DisputeEvidenceRequest request) {
         Dispute dispute = requirePartyDispute(username, disputeId);
-        if (dispute.getStatus() == DisputeStatus.CLOSED) {
-            throw new BusinessException(ErrorCode.INVALID_STATE, "Cannot add evidence to a closed dispute");
+        entityManager.refresh(dispute, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (dispute.getStatus() == DisputeStatus.CLOSED || dispute.getStatus() == DisputeStatus.RESOLVED) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chỉ gửi được bằng chứng khi tranh chấp chưa có quyết định.");
         }
+        privateDocuments.requireOwnedAttachment(username, request.getFileUrl());
         DisputeEvidence saved = evidenceRepository.save(DisputeEvidence.builder()
                 .dispute(dispute)
                 .description(request.getDescription())
                 .fileUrl(request.getFileUrl())
                 .build());
+        if (dispute.getGymEvidenceRequestedAt() != null && dispute.getGymEvidenceSubmittedAt() == null
+                && dispute.getTicket().getGymProfile().getUser().getUsername().equals(username)) {
+            dispute.setGymEvidenceSubmittedAt(LocalDateTime.now());
+        }
         return DisputeEvidenceResponse.of(saved);
     }
 
@@ -103,6 +112,23 @@ public class DisputeServiceImpl implements DisputeService {
 
     @Override
     @Transactional
+    public DisputeResponse requestGymEvidence(String moderatorUsername, Long disputeId, String note) {
+        Dispute dispute = requireDispute(disputeId);
+        entityManager.refresh(dispute, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (dispute.getStatus() == DisputeStatus.CLOSED || dispute.getStatus() == DisputeStatus.RESOLVED
+                || dispute.getGymEvidenceRequestedAt() != null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Không thể yêu cầu thêm bằng chứng ở trạng thái này.");
+        }
+        dispute.setGymEvidenceRequestedAt(LocalDateTime.now());
+        dispute.setGymEvidenceRequestNote(note);
+        if (dispute.getAssignedModerator() == null) dispute.setAssignedModerator(moderatorUsername);
+        notificationDispatcher.disputeGymEvidenceRequested(dispute);
+        auditService.record("DISPUTE_REQUEST_GYM_EVIDENCE", "Dispute", disputeId, "Requested by " + moderatorUsername);
+        return DisputeResponse.of(dispute);
+    }
+
+    @Override
+    @Transactional
     public DisputeResponse startReview(String moderatorUsername, Long disputeId) {
         Dispute dispute = requireDispute(disputeId);
         if (dispute.getStatus() != DisputeStatus.OPEN && dispute.getStatus() != DisputeStatus.ESCALATED) {
@@ -118,9 +144,14 @@ public class DisputeServiceImpl implements DisputeService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public DisputeResponse resolve(String moderatorUsername, Long disputeId, ResolveDisputeRequest request) {
         Dispute dispute = requireDispute(disputeId);
+        var ticket = dispute.getTicket();
+        if (ticket != null) {
+            entityManager.refresh(ticket, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            entityManager.refresh(dispute, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        }
         if (dispute.getStatus() != DisputeStatus.OPEN
                 && dispute.getStatus() != DisputeStatus.UNDER_REVIEW
                 && dispute.getStatus() != DisputeStatus.ESCALATED) {
@@ -132,6 +163,16 @@ public class DisputeServiceImpl implements DisputeService {
         if (dispute.getStatus() == DisputeStatus.ESCALATED && !isAdmin(moderatorUsername)) {
             throw new BusinessException(ErrorCode.FORBIDDEN,
                     "An escalated dispute can only be resolved by a Platform Admin");
+        }
+        if (ticket != null && ticket.getStatus() == com.fitmatch.common.enums.TicketStatus.ACTIVE
+                && ticket.getGroupClass() != null && ticket.getGroupClass().getState() == com.fitmatch.entity.GroupClass.State.CANCELLED) {
+            ticketRefundService.refundCancelledGroupSeat(ticket, "Hoàn tiền vì lớp đã hủy");
+            return DisputeResponse.of(dispute);
+        }
+        if ((java.util.Set.of("ROLE_CUSTOMER", "CUSTOMER").stream().anyMatch(role -> role.equals(dispute.getOpenedByRole()))
+                || dispute.getGymEvidenceRequestedAt() != null)
+                && dispute.getGymEvidenceSubmittedAt() == null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Yêu cầu Gym gửi bằng chứng và chờ Gym phản hồi trước khi xử lý.");
         }
         // UC-067: áp dụng tài chính trên phần held đang bảo vệ.
         financialApplier.apply(dispute, request.getResolution(), request.getRefundAmount());

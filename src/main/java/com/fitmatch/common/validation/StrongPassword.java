@@ -20,7 +20,7 @@ import java.lang.annotation.Target;
 public @interface StrongPassword {
 
     String message() default
-            "Password must be 8-100 characters and contain at least one letter and one digit";
+            "Password must contain at least 8 characters with a letter and a digit, and at most 72 UTF-8 bytes";
 
     Class<?>[] groups() default {};
 

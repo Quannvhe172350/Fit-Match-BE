@@ -55,6 +55,22 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TicketRefundServiceImplTest {
 
+    @Test
+    void ptCancellationDoesNotConsumeReturnedOrUnscheduledSessionsInRefundQuote() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 10, LocalDate.now().minusDays(20));
+        pendingRequest(t);
+        when(cancellationRepository.existsByTrainingSession_Ticket_Id(TICKET_ID)).thenReturn(true);
+        TrainingSession completed = TrainingSession.builder().id(1L).ticket(t).status(SessionStatus.DONE)
+                .sessionDate(LocalDate.now().minusDays(10)).build();
+        TrainingSession returned = TrainingSession.builder().id(2L).ticket(t).status(SessionStatus.PT_REBOOK_AVAILABLE)
+                .sessionDate(LocalDate.now().minusDays(8)).build();
+        when(sessionRepository.findByTicket_IdOrderByDayIndexAsc(TICKET_ID)).thenReturn(List.of(completed, returned));
+        var quote = service.preview(REFUND_ID);
+        assertThat(quote.getElapsedDays()).isEqualTo(1);
+        assertThat(quote.getPartialRefund()).isEqualByComparingTo("900000");
+        assertThat(quote.getFutureSessionsToCancel()).isEqualTo(1);
+    }
+
     private static final String USERNAME = "customer1";
     private static final Long TICKET_ID = 100L;
     private static final Long REFUND_ID = 500L;
@@ -72,6 +88,9 @@ class TicketRefundServiceImplTest {
     @Mock private TicketPromotionReleaser promotionReleaser;
     @Mock private AuditService auditService;
     @Mock private NotificationDispatcher notificationDispatcher;
+    @Mock private com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
+    @Mock private jakarta.persistence.EntityManager entityManager;
+    @Mock private com.fitmatch.repository.DisputeRepository disputeRepository;
     @InjectMocks private TicketRefundServiceImpl service;
     @Mock private SessionPtAddonService addonService;
 
@@ -343,5 +362,99 @@ class TicketRefundServiceImplTest {
         assertThat(captor.getValue().getDecisionNote())
                 .contains("3/10 ngày đã qua")
                 .contains("Khách chuyển nhà");
+    }
+
+    @Test
+    void approve_full_reconcilesEarnedPointsToZeroAndReleases() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 10, LocalDate.now().minusDays(2));
+        pendingRequest(t);
+
+        service.approve(REFUND_ID, ApproveTicketRefundRequest.builder()
+                .mode(RefundMode.FULL).build(), "admin1");
+
+        verify(promotionReleaser).reconcileEarnedPoints(t, BigDecimal.ZERO);
+        verify(promotionReleaser).release(t);
+        verify(promotionReleaser, never()).refundUnusedTicketPoints(any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void approve_partialElapsed_reconcilesEarnedPointsAndRefundsUnusedPoints() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 10, LocalDate.now().minusDays(2));
+        pendingRequest(t);
+
+        service.approve(REFUND_ID, ApproveTicketRefundRequest.builder()
+                .mode(RefundMode.PARTIAL_ELAPSED).build(), "admin1");
+
+        verify(promotionReleaser).reconcileEarnedPoints(t, BigDecimal.valueOf(300_000));
+        verify(promotionReleaser).refundUnusedTicketPoints(t, 3);
+        verify(promotionReleaser, never()).release(any());
+    }
+
+    @Test
+    void reject_onUsedUpOrExpiredTicket_settlesAfterFulfillment() {
+        for (TicketStatus ended : List.of(TicketStatus.USED_UP, TicketStatus.EXPIRED)) {
+            Ticket t = ticket(ended, 10, LocalDate.now().minusDays(15));
+            RefundRequest request = pendingRequest(t);
+
+            service.reject(REFUND_ID, "Từ chối sau khi vé kết thúc", "admin1");
+
+            assertThat(request.getStatus()).isEqualTo(RefundStatus.REJECTED);
+            assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.HELD);
+            verify(settlementService).settleTicketAfterFulfillment(t, "Refund request rejected after fulfillment");
+        }
+    }
+
+    @Test
+    void refundCancelledGroupSeat_heldDisputedAndRefundPending_refundsAndClosesOpenWork() {
+        for (SettlementStatus status : List.of(
+                SettlementStatus.HELD, SettlementStatus.DISPUTED, SettlementStatus.REFUND_PENDING)) {
+            Ticket t = ticket(TicketStatus.ACTIVE, 1, LocalDate.now());
+            t.setSettlementStatus(status);
+            RefundRequest pending = RefundRequest.builder().id(800L).ticket(t).status(RefundStatus.PENDING).build();
+            com.fitmatch.entity.Dispute dispute = com.fitmatch.entity.Dispute.builder()
+                    .id(900L).ticket(t).status(com.fitmatch.common.enums.DisputeStatus.OPEN).build();
+            when(refundRequestRepository.findByTicket_IdAndStatus(TICKET_ID, RefundStatus.PENDING))
+                    .thenReturn(status == SettlementStatus.REFUND_PENDING ? Optional.of(pending) : Optional.empty());
+            when(disputeRepository.findByTicket_IdAndStatusIn(eq(TICKET_ID), any()))
+                    .thenReturn(status == SettlementStatus.DISPUTED ? List.of(dispute) : List.of());
+
+            service.refundCancelledGroupSeat(t, "Lớp bị huỷ");
+
+            assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
+            if (status == SettlementStatus.REFUND_PENDING) {
+                assertThat(pending.getStatus()).isEqualTo(RefundStatus.EXECUTED);
+                assertThat(pending.getRefundMode()).isEqualTo(RefundMode.FULL);
+                assertThat(pending.getDecisionNote()).isEqualTo("Lớp bị huỷ");
+            }
+            if (status == SettlementStatus.DISPUTED) {
+                assertThat(dispute.getStatus()).isEqualTo(com.fitmatch.common.enums.DisputeStatus.RESOLVED);
+                assertThat(dispute.getResolution()).isEqualTo(com.fitmatch.common.enums.DisputeResolution.REFUND_FULL);
+                assertThat(dispute.getRefundAmount()).isEqualByComparingTo("1000000");
+                verify(notificationDispatcher).disputeResolved(dispute);
+            }
+        }
+        verify(walletService, org.mockito.Mockito.times(3))
+                .refundToCustomerForTicket(eq(GYM_ID), any(), eq(TICKET_ID), eq(BigDecimal.valueOf(1_000_000)));
+        verify(promotionReleaser, org.mockito.Mockito.times(3)).release(any(Ticket.class));
+        verify(ticketLifecycle, org.mockito.Mockito.times(3)).transition(any(Ticket.class), eq(TicketStatus.REFUNDED), eq("Lớp bị huỷ"));
+        verify(notificationDispatcher, org.mockito.Mockito.times(3))
+                .ticketRefundExecuted(any(Ticket.class), eq(BigDecimal.valueOf(1_000_000)), eq(1));
+    }
+
+    @Test
+    void refundCancelledGroupSeat_noneSettlement_releasesPromotionsWithoutWalletRefund() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 1, LocalDate.now());
+        t.setSettlementStatus(SettlementStatus.NONE);
+        when(refundRequestRepository.findByTicket_IdAndStatus(TICKET_ID, RefundStatus.PENDING))
+                .thenReturn(Optional.empty());
+        when(disputeRepository.findByTicket_IdAndStatusIn(eq(TICKET_ID), any())).thenReturn(List.of());
+
+        service.refundCancelledGroupSeat(t, "Lớp bị huỷ");
+
+        assertThat(t.getSettlementStatus()).isEqualTo(SettlementStatus.REFUNDED);
+        verify(walletService, never()).refundToCustomerForTicket(any(), any(), any(), any());
+        verify(promotionReleaser).release(t);
+        verify(ticketLifecycle).transition(t, TicketStatus.REFUNDED, "Lớp bị huỷ");
+        verify(notificationDispatcher, never()).ticketRefundExecuted(any(), any(), org.mockito.ArgumentMatchers.anyInt());
     }
 }

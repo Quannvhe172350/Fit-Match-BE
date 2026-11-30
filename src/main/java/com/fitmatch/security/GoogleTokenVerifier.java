@@ -64,7 +64,7 @@ public class GoogleTokenVerifier {
         GoogleIdToken token;
         try {
             token = verifier.verify(idToken);
-        } catch (GeneralSecurityException e) {
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
             log.warn("Google ID token rejected: {}", e.getMessage());
             throw new BusinessException(ErrorCode.GOOGLE_TOKEN_INVALID);
         } catch (IOException e) {

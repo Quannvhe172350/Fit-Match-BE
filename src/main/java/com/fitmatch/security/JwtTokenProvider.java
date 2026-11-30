@@ -108,12 +108,14 @@ public class JwtTokenProvider {
     public long getAccessTokenExpiration() {
         return accessTokenExpiration;
     }
+    public long getRefreshTokenExpiration() { return refreshTokenExpiration; }
 
     private String buildToken(String subject, String role, int tokenVersion, long expiration, SecretKey key) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + expiration);
 
         var builder = Jwts.builder()
+                .id(java.util.UUID.randomUUID().toString())
                 .subject(subject)
                 .issuedAt(now)
                 .expiration(expiryDate)

@@ -55,6 +55,8 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
     private static final long WINDOW_MS = 60_000;
 
     private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Value("${app.security.trust-loopback-proxy:false}")
+    private boolean trustLoopbackProxy;
     private final Map<String, Window> windows = new ConcurrentHashMap<>();
 
     @Override
@@ -95,11 +97,17 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
     }
 
     private String clientIp(HttpServletRequest request) {
-        // P1-12: KHÔNG tin X-Forwarded-For do client tự gửi — nếu tin, attacker đổi
-        // header mỗi request để né rate limit. Dùng IP socket thật. Khi triển khai
-        // sau reverse proxy, cấu hình server.forward-headers-strategy=framework|native
-        // để getRemoteAddr() trả IP client thật một cách an toàn.
+        // The loopback-only gate overwrites this header from Cloudflare's visitor IP.
+        // Never use arbitrary XFF/CF headers on direct, untrusted connections.
+        if (trustLoopbackProxy && isLoopback(request.getRemoteAddr())) {
+            String forwarded = request.getHeader("X-FitMatch-Client-IP");
+            if (forwarded != null && forwarded.length() <= 45 && forwarded.matches("[0-9a-fA-F:.]+")) return forwarded;
+        }
         return request.getRemoteAddr();
+    }
+    private boolean isLoopback(String address) {
+        try { return java.net.InetAddress.getByName(address).isLoopbackAddress(); }
+        catch (java.net.UnknownHostException e) { return false; }
     }
 
     private static final class Window {

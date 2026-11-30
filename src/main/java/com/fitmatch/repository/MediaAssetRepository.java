@@ -17,6 +17,7 @@ import java.util.Optional;
 
 @Repository
 public interface MediaAssetRepository extends JpaRepository<MediaAsset, Long> {
+    Optional<MediaAsset> findByStorageKeyOrThumbnailKey(String storageKey, String thumbnailKey);
 
     List<MediaAsset> findByEntityTypeAndEntityIdOrderBySortOrderAscIdAsc(
             MediaEntityType entityType, Long entityId);

@@ -1,6 +1,8 @@
 package com.fitmatch.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fitmatch.common.enums.ReconStatus;
+import com.fitmatch.common.response.PageResponse;
 import com.fitmatch.dto.payment.PaymentTransactionResponse;
 import com.fitmatch.exception.GlobalExceptionHandler;
 import com.fitmatch.service.PaymentReconciliationService;
@@ -9,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableHandlerMethodArgumentResolver;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.User;
@@ -18,13 +22,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -47,7 +54,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(MockitoExtension.class)
 class AdminPaymentReconciliationControllerTest {
 
-    private static final String URL = "/api/admin/payments/reconciliation/7/apply";
+    private static final String BASE_URL = "/api/admin/payments/reconciliation";
+    private static final String URL = BASE_URL + "/7/apply";
+    private static final String RESOLVE_URL = BASE_URL + "/7/resolve";
 
     @Mock private PaymentReconciliationService reconciliationService;
 
@@ -58,10 +67,13 @@ class AdminPaymentReconciliationControllerTest {
     void setUp() {
         mvc = MockMvcBuilders
                 .standaloneSetup(new AdminPaymentReconciliationController(reconciliationService))
+                .defaultRequest(post(URL).accept("application/json"))
                 // Không gắn advice thì lỗi validation ra 400 rỗng của Spring,
                 // không phải body ErrorResponse thật mà FE đang đọc.
                 .setControllerAdvice(new GlobalExceptionHandler())
-                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+                .setCustomArgumentResolvers(
+                        new AuthenticationPrincipalArgumentResolver(),
+                        new PageableHandlerMethodArgumentResolver())
                 .build();
 
         UserDetails actor = User.withUsername("finance1").password("x").roles("FINANCE_ADMIN").build();
@@ -115,5 +127,69 @@ class AdminPaymentReconciliationControllerTest {
         }
         verify(reconciliationService, never())
                 .applyToTicket(any(), any(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    void list_defaultsReconStatusToNeedsReview() throws Exception {
+        when(reconciliationService.list(eq(ReconStatus.NEEDS_REVIEW), isNull(), any(Pageable.class)))
+                .thenReturn(PageResponse.<PaymentTransactionResponse>builder().content(List.of()).build());
+
+        mvc.perform(get(BASE_URL).accept("application/json"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        verify(reconciliationService).list(eq(ReconStatus.NEEDS_REVIEW), isNull(), any(Pageable.class));
+    }
+
+    @Test
+    void list_emptyFallsBackToNeedsReviewAndAllPassesNullFilter() throws Exception {
+        var emptyPage = PageResponse.<PaymentTransactionResponse>builder().content(List.of()).build();
+        when(reconciliationService.list(eq(ReconStatus.NEEDS_REVIEW), isNull(), any(Pageable.class)))
+                .thenReturn(emptyPage);
+        when(reconciliationService.list(isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(emptyPage);
+
+        mvc.perform(get(BASE_URL).param("reconStatus", "").accept("application/json"))
+                .andExpect(status().isOk());
+        mvc.perform(get(BASE_URL).param("reconStatus", "ALL").accept("application/json"))
+                .andExpect(status().isOk());
+
+        verify(reconciliationService).list(eq(ReconStatus.NEEDS_REVIEW), isNull(), any(Pageable.class));
+        verify(reconciliationService).list(isNull(), isNull(), any(Pageable.class));
+    }
+
+    @Test
+    void list_invalidReconStatusReturns400() throws Exception {
+        mvc.perform(get(BASE_URL).param("reconStatus", "BOGUS").accept("application/json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+
+        verify(reconciliationService, never()).list(any(), any(), any());
+    }
+
+    @Test
+    void resolve_bindsResolutionAndNote() throws Exception {
+        when(reconciliationService.resolve(eq(7L), eq(ReconStatus.RESOLVED_REFUNDED), eq("Đã hoàn trả"), eq("finance1")))
+                .thenReturn(PaymentTransactionResponse.builder()
+                        .id(7L).reconStatus(ReconStatus.RESOLVED_REFUNDED).build());
+
+        mvc.perform(post(RESOLVE_URL)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "resolution", "RESOLVED_REFUNDED",
+                                "note", "Đã hoàn trả"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reconStatus").value("RESOLVED_REFUNDED"));
+
+        verify(reconciliationService).resolve(7L, ReconStatus.RESOLVED_REFUNDED, "Đã hoàn trả", "finance1");
+    }
+
+    @Test
+    void resolve_rejectsMissingNoteOrResolution() throws Exception {
+        for (String body : List.of("{\"resolution\":\"RESOLVED_IGNORED\"}", "{\"note\":\"ok\"}")) {
+            mvc.perform(post(RESOLVE_URL).contentType("application/json").content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        verify(reconciliationService, never()).resolve(any(), any(), any(), any());
     }
 }

@@ -3,6 +3,7 @@ package com.fitmatch.service;
 import com.fitmatch.entity.GymProfile;
 import com.fitmatch.entity.User;
 import com.fitmatch.entity.Wallet;
+import com.fitmatch.entity.Ticket;
 
 import java.math.BigDecimal;
 
@@ -22,6 +23,8 @@ public interface WalletService {
 
     /** V61: lấy hoặc tạo ví cho khách hàng. */
     Wallet getOrCreateForCustomer(User user);
+
+    void payForTicketFromCustomerWallet(Ticket ticket);
 
     // ---------------------------------------------------------------
     // Escrow vé (V73) — chỉ áp dụng cho ví Gym

@@ -1,6 +1,8 @@
 package com.fitmatch.service.impl;
 
+import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.PaymentStatus;
+import com.fitmatch.exception.BusinessException;
 import com.fitmatch.common.enums.PaymentTxnAnomaly;
 import com.fitmatch.common.enums.PaymentTxnDirection;
 import com.fitmatch.common.enums.ReconStatus;
@@ -40,10 +42,12 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
 
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final PaymentOrderRepository paymentOrderRepository;
+    private final com.fitmatch.service.GroupClassService groupClasses;
     private final WithdrawalRequestRepository withdrawalRequestRepository;
     private final com.fitmatch.service.support.TicketPaymentHandler ticketPaymentHandler;
     private final WithdrawalService withdrawalService;
     private final TransactionTemplate transactionTemplate;
+    private final jakarta.persistence.EntityManager entityManager;
     private final com.fitmatch.service.SessionPtAddonService addonService;
     private final com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
 
@@ -53,13 +57,12 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
             return 0;
         }
         int matched = 0;
+        boolean retryRequired = false;
         for (CassoWebhookRequest.Item item : request.getData()) {
             if (item.getId() == null) {
                 continue;
             }
-            // Mỗi giao dịch một transaction riêng: một item lỗi không rollback
-            // các item đã khớp; item lỗi chưa lưu PaymentTransaction nên lần
-            // webhook retry sau vẫn xử lý lại được (idempotency theo external_id).
+            // Each item commits separately so a retried batch can skip committed items.
             try {
                 TransactionTemplate currentReads = new TransactionTemplate(transactionTemplate.getTransactionManager());
                 currentReads.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -67,9 +70,13 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                 if (Boolean.TRUE.equals(confirmed)) {
                     matched++;
                 }
-            } catch (Exception e) {
-                log.error("Casso txn {} failed - will retry on next webhook", item.getId(), e);
+            } catch (RuntimeException e) {
+                retryRequired = true;
+                log.error("Casso transaction {} could not be processed", item.getId(), e);
             }
+        }
+        if (retryRequired) {
+            throw new BusinessException(ErrorCode.PAYMENT_WEBHOOK_RETRY);
         }
         log.info("Casso webhook processed: {} matched of {}", matched, request.getData().size());
         return matched;
@@ -105,8 +112,36 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         PaymentOrder order = refCode != null
                 ? paymentOrderRepository.findByRefCode(refCode).orElse(null) : null;
 
+        boolean groupOrder = order != null && order.getTicket() != null && order.getTicket().getGroupClass() != null;
+        if (order != null && !groupOrder) {
+            if (order.getPtAddon() != null) {
+                addonService.lockForMutation(order.getPtAddon().getSession());
+            }
+            entityManager.refresh(order, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            if (order.getTicket() != null) {
+                entityManager.refresh(order.getTicket(), jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            }
+        }
+        boolean validHold = !groupOrder || groupClasses.hasValidPaymentHold(order);
+        if (order != null && paymentTransactionRepository.existsByExternalId(item.getId())) {
+            return false;
+        }
         PaymentTxnAnomaly anomaly = classify(item, order);
+        if (!validHold && (anomaly == null || anomaly == PaymentTxnAnomaly.OVERPAID
+                || order.getStatus() == PaymentStatus.EXPIRED)) {
+            anomaly = PaymentTxnAnomaly.LATE_ARRIVAL;
+        }
         boolean confirm = anomaly == null || anomaly == PaymentTxnAnomaly.OVERPAID;
+        if (confirm && order.getTicket() != null
+                && order.getTicket().getStatus() != com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT) {
+            anomaly = order.getTicket().getStatus() == com.fitmatch.common.enums.TicketStatus.CANCELLED
+                    ? PaymentTxnAnomaly.LATE_ARRIVAL : PaymentTxnAnomaly.DUPLICATE;
+            confirm = false;
+        }
+        if (confirm && order.getPtAddon() != null && !addonService.applyPaid(order)) {
+            anomaly = PaymentTxnAnomaly.LATE_ARRIVAL;
+            confirm = false;
+        }
 
         // Luôn lưu lại giao dịch (kể cả không khớp) để đối soát/kiểm toán.
         // OVERPAID vẫn phải review: vé đã kích hoạt nhưng phần thừa còn nợ khách.
@@ -135,15 +170,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         order.setPaidAt(LocalDateTime.now());
         paymentOrderRepository.save(order);
 
-        if (order.getPtAddon() != null) {
-            if (!addonService.applyPaid(order)) {
-                var txn = paymentTransactionRepository.findByExternalId(item.getId()).orElseThrow();
-                txn.setReconStatus(ReconStatus.NEEDS_REVIEW);
-                txn.setAnomaly(PaymentTxnAnomaly.LATE_ARRIVAL);
-                paymentTransactionRepository.save(txn);
-                return false;
-            }
-        } else if (order.getTicket().getStatus() == com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT) {
+        if (order.getTicket() != null) {
             ticketPaymentHandler.onPaymentConfirmed(order.getTicket(), order.getAmount(), "casso");
         }
         return true;
@@ -174,8 +201,10 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                                    PaymentTxnAnomaly anomaly) {
         if (anomaly == PaymentTxnAnomaly.LATE_ARRIVAL) {
             // Đơn quá hạn không được xác nhận nữa; tiền đã vào cần hoàn thủ công.
-            order.setStatus(PaymentStatus.EXPIRED);
-            paymentOrderRepository.save(order);
+            if (order.getTicket() == null || order.getTicket().getGroupClass() == null) {
+                order.setStatus(PaymentStatus.EXPIRED);
+                paymentOrderRepository.save(order);
+            }
             notifyPaymentFailed(order, "tiền vào sau khi đơn thanh toán đã hết hạn");
         } else if (anomaly == PaymentTxnAnomaly.UNDERPAID) {
             notifyPaymentFailed(order, "số tiền chuyển chưa đủ so với số phải trả");

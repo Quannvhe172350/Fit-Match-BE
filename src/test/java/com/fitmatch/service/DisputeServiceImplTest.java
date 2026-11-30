@@ -43,6 +43,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class DisputeServiceImplTest {
+    @Mock private com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
 
     @Mock private DisputeRepository disputeRepository;
     @Mock private DisputeEvidenceRepository evidenceRepository;
@@ -50,6 +51,8 @@ class DisputeServiceImplTest {
     @Mock private DisputeFinancialApplier financialApplier;
     @Mock private AuditService auditService;
     @Mock private com.fitmatch.service.support.NotificationDispatcher notificationDispatcher;
+    @Mock private jakarta.persistence.EntityManager entityManager;
+    @Mock private TicketRefundService ticketRefundService;
     @InjectMocks private DisputeServiceImpl service;
 
     private Ticket ticket(SettlementStatus settlement) {
@@ -192,5 +195,35 @@ class DisputeServiceImplTest {
         dispute(DisputeStatus.OPEN, SettlementStatus.HELD);
 
         assertThat(service.detail("gym1", 1L).getTicketId()).isEqualTo(10L);
+    }
+
+    @Test
+    void resolve_cancelledGroupClass_usesRefundCancelledGroupSeatShortcut() {
+        Dispute d = dispute(DisputeStatus.OPEN, SettlementStatus.DISPUTED);
+        d.getTicket().setStatus(com.fitmatch.common.enums.TicketStatus.ACTIVE);
+        d.getTicket().setGroupClass(com.fitmatch.entity.GroupClass.builder()
+                .id(88L).state(com.fitmatch.entity.GroupClass.State.CANCELLED).build());
+
+        var res = service.resolve("mod", 1L,
+                new ResolveDisputeRequest(DisputeResolution.RELEASE_TO_GYM, null, "lớp đã huỷ"));
+
+        assertThat(res.getId()).isEqualTo(1L);
+        verify(ticketRefundService).refundCancelledGroupSeat(d.getTicket(), "Hoàn tiền vì lớp đã hủy");
+        verify(financialApplier, never()).apply(any(), any(), any());
+        verify(notificationDispatcher, never()).disputeResolved(any());
+        verify(auditService, never()).record(any(), any(), any(), any());
+    }
+
+    @Test
+    void resolve_cancelledGroupWithAlreadyCancelledSeatUsesNormalDisputeDecision() {
+        Dispute d = dispute(DisputeStatus.UNDER_REVIEW, SettlementStatus.DISPUTED);
+        d.getTicket().setStatus(com.fitmatch.common.enums.TicketStatus.USED_UP);
+        d.getTicket().setGroupClass(com.fitmatch.entity.GroupClass.builder()
+                .id(88L).state(com.fitmatch.entity.GroupClass.State.CANCELLED).build());
+
+        service.resolve("mod", 1L, new ResolveDisputeRequest(DisputeResolution.RELEASE_TO_GYM, null, "Khách đã chủ động hủy"));
+
+        verify(ticketRefundService, never()).refundCancelledGroupSeat(any(), any());
+        verify(financialApplier).apply(d, DisputeResolution.RELEASE_TO_GYM, null);
     }
 }

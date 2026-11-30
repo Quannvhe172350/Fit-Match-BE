@@ -36,6 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Arrays;
 import java.util.List;
 
 @RestController
@@ -47,6 +48,8 @@ public class MediaController {
 
     private final MediaService mediaService;
     private final StorageService storageService;
+    private final com.fitmatch.repository.MediaAssetRepository mediaAssets;
+    private final com.fitmatch.service.support.MediaAccessGuard mediaAccess;
 
     /** Endpoint phục vụ file chỉ bật khi chạy storage local — xem {@link #raw}. */
     @Value("${app.gcs.enabled:false}")
@@ -153,8 +156,8 @@ public class MediaController {
     @Operation(summary = "Tải file đã upload (chỉ khi dùng storage local)", description = "Actor: **Guest**. Không khả dụng khi bật GCS.")
     @SecurityRequirements
     @GetMapping("/raw/**")
-    public ResponseEntity<byte[]> raw(HttpServletRequest request) {
-        if (gcsEnabled) return ResponseEntity.notFound().build();
+    public ResponseEntity<byte[]> raw(HttpServletRequest request,
+            @AuthenticationPrincipal UserDetails viewer) {
         // getRequestURI() thay vì attribute của HandlerMapping: với PathPatternParser
         // (mặc định từ Boot 3) attribute đó có thể null và ta sẽ NPE.
         String uri = request.getRequestURI();
@@ -162,11 +165,36 @@ public class MediaController {
         if (marker < 0) return ResponseEntity.notFound().build();
         String key = uri.substring(marker + "/media/raw/".length());
         // LocalStorageService tự chặn path traversal; đây là lớp chặn thứ hai.
-        if (key.isBlank() || key.contains("..")) return ResponseEntity.notFound().build();
+        boolean publicMediaKey = Arrays.stream(MediaEntityType.values())
+                .anyMatch(type -> key.startsWith(type.getFolder() + "/"));
+        if (!publicMediaKey || key.contains("..") || key.contains("\\") || key.contains("%")) {
+            return ResponseEntity.notFound().build();
+        }
+        boolean privateImage = key.startsWith(MediaEntityType.CHECK_IN.getFolder() + "/");
+        if (privateImage) {
+            if (viewer == null) {
+                throw new com.fitmatch.exception.BusinessException(
+                        com.fitmatch.common.enums.ErrorCode.UNAUTHORIZED, "Authentication is required");
+            }
+            var asset = mediaAssets.findByStorageKeyOrThumbnailKey(key, key)
+                    .orElseThrow(() -> new com.fitmatch.exception.ResourceNotFoundException("Image", key));
+            if (asset.getEntityType() != MediaEntityType.CHECK_IN) return ResponseEntity.notFound().build();
+            if (asset.getEntityId() == null) {
+                var user = mediaAccess.requireUser(viewer.getUsername());
+                if (!asset.getOwner().getId().equals(user.getId()) && !mediaAccess.isPrivileged(user)) {
+                    return ResponseEntity.notFound().build();
+                }
+            } else {
+                mediaAccess.requireCanRead(viewer.getUsername(), asset.getEntityType(), asset.getEntityId());
+            }
+        } else if (gcsEnabled) {
+            return ResponseEntity.notFound().build();
+        }
         byte[] data = storageService.download(key);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(contentTypeOf(key)))
-                .header("Cache-Control", "public, max-age=86400")
+                .header("Cache-Control", privateImage ? "private, no-store" : "public, max-age=86400")
+                .header("X-Content-Type-Options", "nosniff")
                 .body(data);
     }
 

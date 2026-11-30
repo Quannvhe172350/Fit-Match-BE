@@ -35,13 +35,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final com.fitmatch.security.SessionCookies sessionCookies;
 
     @Operation(
             summary = "UC-001 — Đăng ký tài khoản (Customer / Gym Operator)",
             description = """
                     Actor: **Guest**. Tạo tài khoản theo accountType: CUSTOMER (mặc định) hoặc GYM_OPERATOR.
                     Không nhận Role trực tiếp từ client (chống leo thang đặc quyền); PT do Gym tạo (UC-019).
-                    Gửi email xác minh và trả về access/refresh token.
+                    Gửi email xác minh; chưa cấp phiên trước khi xác minh.
                     Lỗi: 409 nếu username/email đã tồn tại; 400 nếu validation thất bại.
                     """)
     @SecurityRequirements // public
@@ -100,7 +101,7 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
-        return ResponseEntity.ok(ApiResponse.success("Login successful", response));
+        return sessionResponse("Login successful", response);
     }
 
     @Operation(
@@ -109,7 +110,7 @@ public class AuthController {
                     Actor: **Guest**. Nhận ID token từ Google Identity Services phía FE, xác minh chữ ký +
                     audience rồi trả access/refresh token như đăng nhập thường.
                     Chưa có tài khoản -> tạo mới role CUSTOMER, email coi như đã xác minh.
-                    Email trùng tài khoản sẵn có -> liên kết Google vào tài khoản đó.
+                    Email trùng tài khoản chưa liên kết -> yêu cầu dùng tài khoản mật khẩu hiện có.
                     Lỗi: 401 token không hợp lệ/hết hạn; 403 tài khoản bị khoá hoặc email Google chưa xác minh;
                     503 server chưa cấu hình GOOGLE_OAUTH_CLIENT_IDS.
                     """)
@@ -117,17 +118,24 @@ public class AuthController {
     @PostMapping("/google")
     public ResponseEntity<ApiResponse<AuthResponse>> googleLogin(@Valid @RequestBody GoogleLoginRequest request) {
         AuthResponse response = authService.googleLogin(request);
-        return ResponseEntity.ok(ApiResponse.success("Login successful", response));
+        return sessionResponse("Login successful", response);
     }
 
     @Operation(
             summary = "UC-003 — Làm mới token",
-            description = "Actor: **All**. Cấp access token mới từ refresh token hợp lệ. Lỗi: 401 refresh token không hợp lệ/hết hạn.")
+            description = "Actor: **All**. Đọc cookie refresh HttpOnly, yêu cầu X-FitMatch-Request: 1 và Origin hợp lệ. Refresh dùng một lần. Lỗi: 401 phiên không hợp lệ/hết hạn.")
     @SecurityRequirements // public
     @PostMapping("/refresh")
-    public ResponseEntity<ApiResponse<AuthResponse>> refreshToken(@Valid @RequestBody RefreshTokenRequest request) {
-        AuthResponse response = authService.refreshToken(request);
-        return ResponseEntity.ok(ApiResponse.success("Token refreshed", response));
+    public ResponseEntity<ApiResponse<AuthResponse>> refreshToken(jakarta.servlet.http.HttpServletRequest request,
+            jakarta.servlet.http.HttpServletResponse servletResponse) {
+        String token = sessionCookies.read(request);
+        try {
+            if (token == null) throw new com.fitmatch.exception.BusinessException(com.fitmatch.common.enums.ErrorCode.TOKEN_INVALID);
+            return sessionResponse("Token refreshed", authService.refreshToken(new RefreshTokenRequest(token)));
+        } catch (com.fitmatch.exception.BusinessException e) {
+            servletResponse.addHeader("Set-Cookie", sessionCookies.clear());
+            throw e;
+        }
     }
 
     @Operation(
@@ -135,9 +143,21 @@ public class AuthController {
             description = "Actor: **Authenticated**. JWT stateless: client tự huỷ token. Yêu cầu Bearer token.",
             security = @SecurityRequirement(name = "bearerAuth"))
     @PostMapping("/logout")
-    public ResponseEntity<ApiResponse<Void>> logout(@AuthenticationPrincipal UserDetails userDetails) {
-        authService.logout(userDetails.getUsername());
-        return ResponseEntity.ok(ApiResponse.success("Logged out", null));
+    public ResponseEntity<ApiResponse<Void>> logout(@AuthenticationPrincipal UserDetails userDetails,
+            jakarta.servlet.http.HttpServletRequest request) {
+        if (userDetails != null) authService.logout(userDetails.getUsername());
+        else {
+            String token = sessionCookies.read(request);
+            if (token != null) try { authService.logoutByRefreshToken(token); }
+            catch (com.fitmatch.exception.BusinessException ignored) { /* Idempotent logout clears stale cookies too. */ }
+        }
+        return ResponseEntity.ok().header("Set-Cookie", sessionCookies.clear())
+                .header("Cache-Control", "no-store").body(ApiResponse.success("Logged out", null));
+    }
+
+    private ResponseEntity<ApiResponse<AuthResponse>> sessionResponse(String message, AuthResponse response) {
+        return ResponseEntity.ok().header("Set-Cookie", sessionCookies.issue(response.getRefreshToken()))
+                .header("Cache-Control", "no-store").body(ApiResponse.success(message, response));
     }
 
     @Operation(

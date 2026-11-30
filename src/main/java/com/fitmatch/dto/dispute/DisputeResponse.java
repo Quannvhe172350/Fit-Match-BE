@@ -35,6 +35,9 @@ public class DisputeResponse {
     private String moderatorNote;
     /** D-12: moderator đang phụ trách (claim khi startReview). */
     private String assignedModerator;
+    private LocalDateTime gymEvidenceRequestedAt;
+    private String gymEvidenceRequestNote;
+    private LocalDateTime gymEvidenceSubmittedAt;
     private LocalDateTime resolvedAt;
     private LocalDateTime createdAt;
 
@@ -65,6 +68,9 @@ public class DisputeResponse {
                 .frozenAmount(d.getFrozenAmount())
                 .moderatorNote(d.getModeratorNote())
                 .assignedModerator(d.getAssignedModerator())
+                .gymEvidenceRequestedAt(d.getGymEvidenceRequestedAt())
+                .gymEvidenceRequestNote(d.getGymEvidenceRequestNote())
+                .gymEvidenceSubmittedAt(d.getGymEvidenceSubmittedAt())
                 .resolvedAt(d.getResolvedAt())
                 .createdAt(d.getCreatedAt())
                 .build();

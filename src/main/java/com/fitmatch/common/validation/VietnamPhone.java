@@ -28,6 +28,8 @@ public @interface VietnamPhone {
     String message() default
             "Số điện thoại không hợp lệ. Dùng số Việt Nam, ví dụ 0901234567 hoặc 02838221234";
 
+    boolean allowEmpty() default false;
+
     Class<?>[] groups() default {};
 
     Class<? extends Payload>[] payload() default {};

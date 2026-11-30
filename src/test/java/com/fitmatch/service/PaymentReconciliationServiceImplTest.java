@@ -43,6 +43,7 @@ class PaymentReconciliationServiceImplTest {
     @Mock private TicketRepository ticketRepository;
     @Mock private com.fitmatch.service.support.TicketPaymentHandler ticketPaymentHandler;
     @Mock private AuditService auditService;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private PaymentReconciliationServiceImpl service;
 
     private static final BigDecimal PAYABLE = new BigDecimal("100000");
@@ -71,7 +72,7 @@ class PaymentReconciliationServiceImplTest {
     void apply_happyPath_delegatesToConfirmHoldAndClosesQueueItem() {
         PaymentTransaction t = txn(ReconStatus.NEEDS_REVIEW, PAYABLE);
         PaymentOrder o = order(PaymentStatus.PENDING);
-        when(paymentTransactionRepository.findById(7L)).thenReturn(Optional.of(t));
+        when(paymentTransactionRepository.findForUpdateById(7L)).thenReturn(Optional.of(t));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.PENDING_PAYMENT)));
         when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(o));
 
@@ -90,9 +91,10 @@ class PaymentReconciliationServiceImplTest {
 
     @Test
     void apply_ticketNotAwaitingPayment_rejected() {
-        when(paymentTransactionRepository.findById(7L))
+        when(paymentTransactionRepository.findForUpdateById(7L))
                 .thenReturn(Optional.of(txn(ReconStatus.NEEDS_REVIEW, PAYABLE)));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.CANCELLED)));
+        when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(order(PaymentStatus.PENDING)));
 
         assertThatThrownBy(() -> service.applyToTicket(7L, 1L, false, null, "finance1"))
                 .isInstanceOf(BusinessException.class);
@@ -102,7 +104,7 @@ class PaymentReconciliationServiceImplTest {
 
     @Test
     void apply_orderAlreadyPaid_rejected() {
-        when(paymentTransactionRepository.findById(7L))
+        when(paymentTransactionRepository.findForUpdateById(7L))
                 .thenReturn(Optional.of(txn(ReconStatus.NEEDS_REVIEW, PAYABLE)));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.PENDING_PAYMENT)));
         when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(order(PaymentStatus.PAID)));
@@ -115,7 +117,7 @@ class PaymentReconciliationServiceImplTest {
 
     @Test
     void apply_amountShortWithoutOverride_rejected() {
-        when(paymentTransactionRepository.findById(7L))
+        when(paymentTransactionRepository.findForUpdateById(7L))
                 .thenReturn(Optional.of(txn(ReconStatus.NEEDS_REVIEW, new BigDecimal("50000"))));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.PENDING_PAYMENT)));
         when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(order(PaymentStatus.PENDING)));
@@ -128,7 +130,7 @@ class PaymentReconciliationServiceImplTest {
 
     @Test
     void apply_amountShortOverrideNeedsNote() {
-        when(paymentTransactionRepository.findById(7L))
+        when(paymentTransactionRepository.findForUpdateById(7L))
                 .thenReturn(Optional.of(txn(ReconStatus.NEEDS_REVIEW, new BigDecimal("50000"))));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.PENDING_PAYMENT)));
         when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(order(PaymentStatus.PENDING)));
@@ -142,7 +144,7 @@ class PaymentReconciliationServiceImplTest {
     @Test
     void apply_amountShortOverrideWithNote_accepted() {
         PaymentTransaction t = txn(ReconStatus.NEEDS_REVIEW, new BigDecimal("50000"));
-        when(paymentTransactionRepository.findById(7L)).thenReturn(Optional.of(t));
+        when(paymentTransactionRepository.findForUpdateById(7L)).thenReturn(Optional.of(t));
         when(ticketRepository.findById(1L)).thenReturn(Optional.of(ticket(TicketStatus.PENDING_PAYMENT)));
         when(paymentOrderRepository.findByTicket_Id(1L)).thenReturn(Optional.of(order(PaymentStatus.PENDING)));
 
@@ -154,7 +156,7 @@ class PaymentReconciliationServiceImplTest {
 
     @Test
     void apply_alreadyReconciled_rejected() {
-        when(paymentTransactionRepository.findById(7L))
+        when(paymentTransactionRepository.findForUpdateById(7L))
                 .thenReturn(Optional.of(txn(ReconStatus.RESOLVED_REFUNDED, PAYABLE)));
 
         assertThatThrownBy(() -> service.applyToTicket(7L, 1L, false, null, "finance1"))
@@ -164,9 +166,21 @@ class PaymentReconciliationServiceImplTest {
     }
 
     @Test
+    void apply_overpaymentAlreadyUsedCannotFundAnotherTicket() {
+        PaymentTransaction t = txn(ReconStatus.NEEDS_REVIEW, PAYABLE);
+        t.setAnomaly(PaymentTxnAnomaly.OVERPAID);
+        t.setPaymentOrder(order(PaymentStatus.PAID));
+        when(paymentTransactionRepository.findForUpdateById(7L)).thenReturn(Optional.of(t));
+
+        assertThatThrownBy(() -> service.applyToTicket(7L, 1L, false, null, "finance1"))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("đã được dùng");
+        verify(ticketPaymentHandler, never()).onPaymentConfirmed(any(), any(), anyString());
+    }
+
+    @Test
     void resolve_refunded_recordsDecision() {
         PaymentTransaction t = txn(ReconStatus.NEEDS_REVIEW, PAYABLE);
-        when(paymentTransactionRepository.findById(7L)).thenReturn(Optional.of(t));
+        when(paymentTransactionRepository.findForUpdateById(7L)).thenReturn(Optional.of(t));
 
         var result = service.resolve(7L, ReconStatus.RESOLVED_REFUNDED, "CK trả lại ref 998877", "finance1");
 

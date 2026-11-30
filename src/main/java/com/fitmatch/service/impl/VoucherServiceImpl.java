@@ -29,6 +29,7 @@ public class VoucherServiceImpl implements VoucherService {
     private static final String VOUCHER_NOT_FOUND = "Mã giảm giá không tồn tại";
 
     private final VoucherRepository voucherRepository;
+    private final jakarta.persistence.EntityManager entityManager;
 
     @Override
     @Transactional
@@ -137,6 +138,7 @@ public class VoucherServiceImpl implements VoucherService {
     public void consumeForTicket(com.fitmatch.entity.Ticket ticket) {
         if (ticket.getVoucher() == null) return;
         Voucher v = voucherRepository.lockById(ticket.getVoucher().getId()).orElseThrow();
+        entityManager.refresh(v, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         assertUsable(v);
         v.setUsedCount(v.getUsedCount() + 1);
         voucherRepository.save(v);
@@ -148,6 +150,7 @@ public class VoucherServiceImpl implements VoucherService {
         try {
             if (ticket.getVoucher() == null) return;
             Voucher v = voucherRepository.lockById(ticket.getVoucher().getId()).orElseThrow();
+            entityManager.refresh(v, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
             if (v.getUsedCount() > 0) {
                 v.setUsedCount(v.getUsedCount() - 1);
                 voucherRepository.save(v);
