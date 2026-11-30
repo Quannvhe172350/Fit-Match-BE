@@ -19,7 +19,7 @@ public class GroupClassStartJob {
             try {
                 classes.evaluateStart(id);
             } catch (RuntimeException e) {
-                log.error("Could not evaluate group class {} at start", id, e);
+                log.error("Could not evaluate group class {}", id, e);
             }
         }
     }

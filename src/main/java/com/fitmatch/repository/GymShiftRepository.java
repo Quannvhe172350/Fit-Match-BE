@@ -18,6 +18,8 @@ public interface GymShiftRepository extends JpaRepository<GymShift, Long> {
     /** Lưới phân ca và sinh slot cho khách chỉ quan tâm ca đang bật. */
     List<GymShift> findByGymBranch_IdAndActiveTrueOrderByStartTimeAsc(Long branchId);
 
+    boolean existsByGymBranch_IdAndActiveTrueAndSlotMinutes(Long branchId, Integer slotMinutes);
+
     /** Kiểm sở hữu: ca phải thuộc chi nhánh của đúng Gym đang đăng nhập. */
     Optional<GymShift> findByIdAndGymBranch_GymProfile_User_Username(Long id, String username);
 

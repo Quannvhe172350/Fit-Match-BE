@@ -109,9 +109,15 @@ public class TrainingSession extends BaseEntity {
     @Column(name = "status_reason", length = 500)
     private String statusReason;
 
-    /** Khách check-in — CHỈ dùng cho buổi có PT. Không đổi status, không đụng tiền. */
+    /** Khách check-in. Không đổi trạng thái hoặc quyết toán của buổi tập. */
     @Column(name = "checked_in_at")
     private LocalDateTime checkedInAt;
+
+    @Column(name = "attendance_qr_hash", length = 64)
+    private String attendanceQrHash;
+
+    @Column(name = "attendance_qr_expires_at")
+    private LocalDateTime attendanceQrExpiresAt;
 
     @Column(name = "checked_out_at")
     private LocalDateTime checkedOutAt;

@@ -17,6 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.math.BigDecimal;
 import java.time.*;
 import java.util.Optional;
 
@@ -156,5 +157,41 @@ class SessionPtCancellationServiceImplTest {
         assertThat(session.getStatus()).isEqualTo(SessionStatus.PT_REBOOK_AVAILABLE);
         assertThatThrownBy(() -> service.decideExtension(55L, true, 3, "Lặp", "finance"))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void cancelByPt_groupClassSession_throwsInvalidState() {
+        session.setGroupClass(GroupClass.builder().id(88L).build());
+
+        assertThatThrownBy(() -> service.cancelByPt("pt1", 44L, request))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_STATE);
+        verify(cancellationRepository, never()).save(any());
+        verifyNoInteractions(walletService);
+    }
+
+    @Test
+    void refund_pendingCustomer_refundsPtFeeAndReconcilesEarnedPoints() {
+        Ticket ticket = session.getTicket();
+        ticket.setGymProfile(GymProfile.builder().id(1L).build());
+        ticket.setPayableAmount(new BigDecimal("1000000"));
+        ticket.setPtRefundedAmount(BigDecimal.ZERO);
+        SessionPtCancellation pending = SessionPtCancellation.builder()
+                .id(66L).trainingSession(session).status(PtCancellationStatus.PENDING_CUSTOMER).build();
+        when(cancellationRepository.findFirstByTrainingSession_IdAndStatusOrderByIdDesc(
+                44L, PtCancellationStatus.PENDING_CUSTOMER)).thenReturn(Optional.of(pending));
+        when(refundCalculator.refundForOneDay(ticket)).thenReturn(new BigDecimal("200000"));
+        when(addonService.refundSession(session, BigDecimal.valueOf(100))).thenReturn(BigDecimal.ZERO);
+
+        var res = service.refund("customer1", 44L);
+
+        assertThat(res.getStatus()).isEqualTo(PtCancellationStatus.REFUNDED);
+        assertThat(pending.getRefundAmount()).isEqualByComparingTo("200000");
+        assertThat(ticket.getPtRefundedAmount()).isEqualByComparingTo("200000");
+        verify(walletService).refundToCustomerForTicket(
+                1L, ticket.getCustomer(), 22L, new BigDecimal("200000"));
+        verify(loyaltyService).reconcileEarnedPoints(ticket, new BigDecimal("800000"));
+        verify(sessionLifecycle).recordNote(eq(session), anyString());
     }
 }

@@ -14,6 +14,7 @@ import com.fitmatch.entity.TicketTypeBranch;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
 import com.fitmatch.repository.GymBranchRepository;
+import com.fitmatch.repository.GymShiftRepository;
 import com.fitmatch.repository.TicketTypeRepository;
 import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.TicketTypeService;
@@ -44,6 +45,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
     private final GymProfileResolver gymProfileResolver;
     private final GymPricingPolicy gymPricingPolicy;
     private final TrainingSessionRepository sessionRepository;
+    private final GymShiftRepository shiftRepository;
 
     @Override
     @Transactional
@@ -57,6 +59,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
                 .kind(request.getKind())
                 .dayCount(normalizeDayCount(request))
                 .minutesPerDay(request.getMinutesPerDay())
+                .singleSlotRequired(true)
                 .price(request.getPrice())
                 .ptSurchargePerDay(request.getPtSurchargePerDay())
                 .status(CatalogStatus.PUBLISHED)
@@ -86,6 +89,7 @@ public class TicketTypeServiceImpl implements TicketTypeService {
         type.setDayCount(normalizeDayCount(request));
         // Sửa loại vé chỉ đổi luật cho vé bán TỪ ĐÂY: vé đã bán giữ snapshot riêng.
         type.setMinutesPerDay(request.getMinutesPerDay());
+        type.setSingleSlotRequired(true);
         type.setPrice(request.getPrice());
         type.setPtSurchargePerDay(request.getPtSurchargePerDay());
         replaceBranches(type, type.getGymProfile(), request.getBranchIds());
@@ -196,6 +200,16 @@ public class TicketTypeServiceImpl implements TicketTypeService {
      */
     private void replaceBranches(TicketType type, GymProfile gym, List<Long> branchIds) {
         List<GymBranch> branches = resolveBranches(gym, branchIds);
+        Integer minutes = type.getMinutesPerDay();
+        if (minutes == null || minutes < 15 || minutes > 240) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Nhập thời lượng một buổi tập từ 15 đến 240 phút.");
+        }
+        for (GymBranch branch : branches) {
+            if (!shiftRepository.existsByGymBranch_IdAndActiveTrueAndSlotMinutes(branch.getId(), minutes)) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "Chi nhánh " + branch.getName() + " cần có một khung giờ đang mở dài " + minutes + " phút.");
+            }
+        }
         Set<Long> wanted = branches.stream().map(GymBranch::getId).collect(Collectors.toSet());
 
         type.getBranches().removeIf(link -> !wanted.contains(link.getGymBranch().getId()));

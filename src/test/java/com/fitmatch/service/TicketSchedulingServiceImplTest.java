@@ -106,8 +106,82 @@ class TicketSchedulingServiceImplTest {
     @Mock private NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.SessionPtCancellationService ptCancellationService;
     @Mock private LoyaltyService loyaltyService;
+    @Mock private WalletService walletService;
+    @Mock private GroupClassService groupClasses;
+    @Mock private com.fitmatch.service.support.TicketLifecycle ticketLifecycle;
+    @Mock private SettlementService settlementService;
+    @Mock private com.fitmatch.service.support.SessionCancelRefundCalculator cancelRefundCalculator;
     @InjectMocks private TicketSchedulingServiceImpl service;
     @Mock private SessionPtAddonService addonService;
+
+    @Test
+    void groupSeatCanBeCancelledWithGymPolicyRefund() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, true);
+        ticket.setSettlementStatus(com.fitmatch.common.enums.SettlementStatus.HELD);
+        TrainingSession session = session(ticket, LocalDate.now().plusDays(2), null);
+        session.setGroupClass(com.fitmatch.entity.GroupClass.builder().id(83L)
+                .classDate(session.getSessionDate()).startTime(SLOT)
+                .state(com.fitmatch.entity.GroupClass.State.OPEN).build());
+        session.setPtSlotStart(SLOT);
+        stubGymPolicyRefund(session, 48);
+        var result = service.cancelQuote(USERNAME, session.getId());
+        assertThat(result.isCancellable()).isTrue();
+        assertThat(result.getRefundAmount()).isEqualByComparingTo("1000000");
+
+        service.cancel(USERNAME, session.getId(), "Tôi bận");
+
+        assertThat(session.getCancelRefundAmount()).isEqualByComparingTo("1000000");
+        var order = org.mockito.Mockito.inOrder(groupClasses, addonService, walletService, ticketLifecycle);
+        order.verify(groupClasses).lockForSeatCancellation(83L);
+        order.verify(addonService).lockForMutation(session);
+        order.verify(walletService).refundToCustomerForTicket(1L, ticket.getCustomer(), ticket.getId(), BigDecimal.valueOf(1_000_000));
+        order.verify(ticketLifecycle).transition(ticket, TicketStatus.REFUNDED, "Khách đã hủy suất lớp nhóm");
+        assertThat(ticket.getSettlementStatus()).isEqualTo(com.fitmatch.common.enums.SettlementStatus.REFUNDED);
+        verify(settlementService, never()).settleTicketAfterFulfillment(any(), any());
+    }
+
+    @Test
+    void groupSeatPartialRefundUsesTheRemainingPaymentForSettlement() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, true);
+        ticket.setSettlementStatus(com.fitmatch.common.enums.SettlementStatus.HELD);
+        TrainingSession session = session(ticket, LocalDate.now().plusDays(1), null);
+        session.setGroupClass(com.fitmatch.entity.GroupClass.builder().id(83L)
+                .classDate(session.getSessionDate()).startTime(SLOT)
+                .state(com.fitmatch.entity.GroupClass.State.OPEN).build());
+        session.setPtSlotStart(SLOT);
+        stubGymPolicyRefund(session, 18);
+
+        var result = service.cancel(USERNAME, session.getId(), null);
+
+        assertThat(result.getRefundAmount()).isEqualByComparingTo("500000");
+        assertThat(ticket.getSessionRefundedAmount()).isEqualByComparingTo("500000");
+        verify(walletService).refundToCustomerForTicket(1L, ticket.getCustomer(), ticket.getId(), BigDecimal.valueOf(500_000));
+        verify(ticketLifecycle).transition(ticket, TicketStatus.USED_UP, "Khách đã hủy suất lớp nhóm");
+        verify(settlementService).settleTicketAfterFulfillment(ticket, "Khách đã hủy suất lớp nhóm");
+    }
+
+    @Test
+    void groupSeatAwaitingAutomaticCancellationKeepsTheFullRefundPath() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, true);
+        ticket.setSettlementStatus(com.fitmatch.common.enums.SettlementStatus.HELD);
+        TrainingSession session = session(ticket, LocalDate.now().plusDays(1), null);
+        session.setGroupClass(com.fitmatch.entity.GroupClass.builder().id(83L)
+                .classDate(session.getSessionDate()).startTime(SLOT)
+                .state(com.fitmatch.entity.GroupClass.State.OPEN).build());
+        when(groupClasses.isAwaitingMinimumEnrollmentCancellation(any(), any())).thenReturn(true);
+
+        assertThatThrownBy(() -> service.cancel(USERNAME, session.getId(), null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("Hệ thống sẽ tự hủy lớp");
+        verify(walletService, never()).refundToCustomerForTicket(any(), any(), any(), any());
+    }
+
+    private void stubGymPolicyRefund(TrainingSession session, int hoursAhead) {
+        var calculator = new com.fitmatch.service.support.SessionCancelRefundCalculator(
+                org.mockito.Mockito.mock(com.fitmatch.repository.GymPolicyRepository.class));
+        var asOf = session.getSessionDate().atTime(session.getPtSlotStart()).minusHours(hoursAhead);
+        when(cancelRefundCalculator.quote(session)).thenAnswer(invocation -> calculator.quote(session, asOf));
+        when(cancelRefundCalculator.tiersFor(session.getTicket())).thenAnswer(invocation -> calculator.tiersFor(session.getTicket()));
+    }
 
     private GymBranch branch;
 
@@ -162,6 +236,18 @@ class TicketSchedulingServiceImplTest {
         when(sessionRepository.findByIdAndTicket_Customer_Username(500L, USERNAME))
                 .thenReturn(Optional.of(s));
         return s;
+    }
+
+    @Test
+    void scheduleRejectsEarlierTimeOnSameDay() {
+        ticket(TicketKind.DAY, 1, true);
+        LocalDate date = LocalDate.now(com.fitmatch.service.support.SessionSchedulingValidator.SCHEDULING_ZONE);
+
+        assertThatThrownBy(() -> service.schedule(USERNAME, TICKET_ID, ScheduleTicketRequest.builder()
+                .date(date).ptId(PT_ID).slotStart(LocalTime.MIN).build()))
+                .hasMessageContaining("khung giờ chưa bắt đầu");
+
+        verify(sessionRepository, never()).save(any());
     }
 
     // ---------- đặt lịch ----------

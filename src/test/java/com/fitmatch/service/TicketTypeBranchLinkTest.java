@@ -49,6 +49,7 @@ class TicketTypeBranchLinkTest {
 
     @Mock private TicketTypeRepository ticketTypeRepository;
     @Mock private GymBranchRepository gymBranchRepository;
+    @Mock private com.fitmatch.repository.GymShiftRepository shifts;
     @Mock private GymProfileResolver gymProfileResolver;
     @Mock private GymPricingPolicy gymPricingPolicy;
     @InjectMocks private TicketTypeServiceImpl service;
@@ -63,6 +64,8 @@ class TicketTypeBranchLinkTest {
         when(ticketTypeRepository.save(any(TicketType.class))).thenAnswer(inv -> inv.getArgument(0));
         branch(10L, "Chi nhánh 1");
         branch(11L, "Chi nhánh 2");
+        when(shifts.existsByGymBranch_IdAndActiveTrueAndSlotMinutes(10L, 60)).thenReturn(true);
+        when(shifts.existsByGymBranch_IdAndActiveTrueAndSlotMinutes(11L, 60)).thenReturn(true);
     }
 
     private GymBranch branch(Long id, String name) {
@@ -93,6 +96,7 @@ class TicketTypeBranchLinkTest {
     private TicketTypeRequest request(Long... branchIds) {
         return TicketTypeRequest.builder()
                 .name("Gói 10 ngày").kind(TicketKind.PACKAGE).dayCount(10)
+                .minutesPerDay(60)
                 .price(BigDecimal.valueOf(1_200_000))
                 .branchIds(List.of(branchIds))
                 .build();
@@ -143,9 +147,56 @@ class TicketTypeBranchLinkTest {
     }
 
     @Test
+    void rejectsDurationWithoutAMatchingSlotAtEveryBranch() {
+        when(shifts.existsByGymBranch_IdAndActiveTrueAndSlotMinutes(11L, 60)).thenReturn(false);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.create(GYM_USER, request(10L, 11L)))
+                .hasMessageContaining("Chi nhánh 2");
+    }
+
+    @Test
     void create_linksAllRequestedBranches() {
-        service.create(GYM_USER, request(10L, 11L));
-        // Không ném lỗi và không cần tới collection cũ — nhánh tạo mới dùng chung
-        // đúng một hàm với nhánh sửa, nên nó phải chạy được với collection rỗng.
+        var response = service.create(GYM_USER, request(10L, 11L));
+
+        assertThat(response.getBranches()).hasSize(2)
+                .extracting(com.fitmatch.dto.ticket.TicketTypeResponse.BranchRef::getId)
+                .containsExactlyInAnyOrder(10L, 11L);
+    }
+
+    @Test
+    void ticketTypeResponse_ofPublic_filtersInactiveBranches() {
+        GymBranch active = branch(10L, "Active Branch");
+        GymBranch inactive = GymBranch.builder().id(12L).name("Inactive Branch").gymProfile(gym).active(false).build();
+        TicketType type = TicketType.builder().id(TYPE_ID).gymProfile(gym)
+                .name("Gói 10 ngày").kind(TicketKind.PACKAGE).dayCount(10)
+                .price(BigDecimal.valueOf(1_000_000))
+                .status(CatalogStatus.PUBLISHED).active(true)
+                .build();
+        type.getBranches().add(TicketTypeBranch.builder().id(1L).ticketType(type).gymBranch(active).build());
+        type.getBranches().add(TicketTypeBranch.builder().id(2L).ticketType(type).gymBranch(inactive).build());
+
+        assertThat(com.fitmatch.dto.ticket.TicketTypeResponse.of(type).getBranches()).hasSize(2);
+        assertThat(com.fitmatch.dto.ticket.TicketTypeResponse.ofPublic(type).getBranches())
+                .extracting(com.fitmatch.dto.ticket.TicketTypeResponse.BranchRef::getId)
+                .containsExactly(10L);
+    }
+
+    @Test
+    void marketplaceTicketTypeResponse_of_filtersInactiveBranches() {
+        GymBranch active = branch(10L, "Active Branch");
+        GymBranch inactive = GymBranch.builder().id(12L).name("Inactive Branch").gymProfile(gym).active(false).build();
+        TicketType type = TicketType.builder().id(TYPE_ID).gymProfile(gym)
+                .name("Gói 10 ngày").kind(TicketKind.PACKAGE).dayCount(10)
+                .price(BigDecimal.valueOf(1_000_000))
+                .status(CatalogStatus.PUBLISHED).active(true)
+                .build();
+        type.getBranches().add(TicketTypeBranch.builder().id(1L).ticketType(type).gymBranch(active).build());
+        type.getBranches().add(TicketTypeBranch.builder().id(2L).ticketType(type).gymBranch(inactive).build());
+
+        var marketplace = com.fitmatch.dto.ticket.MarketplaceTicketTypeResponse.of(type);
+
+        assertThat(marketplace.getBranches())
+                .extracting(com.fitmatch.dto.ticket.MarketplaceTicketTypeResponse.BranchRef::getId)
+                .containsExactly(10L);
     }
 }

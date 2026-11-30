@@ -3,6 +3,7 @@ package com.fitmatch.repository;
 import com.fitmatch.common.enums.CatalogStatus;
 import com.fitmatch.common.enums.TicketKind;
 import com.fitmatch.entity.GroupClass;
+import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.entity.TicketType;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
@@ -99,6 +100,8 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
     String OPEN_GROUP = """
             c.state = com.fitmatch.entity.GroupClass.State.OPEN
             and (c.classDate > :date or (c.classDate = :date and c.startTime > :time))
+            and (c.classDate > :cutoffDate or (c.classDate = :cutoffDate and c.startTime > :cutoffTime)
+                or (select count(s) from TrainingSession s where s.groupClass = c and s.status in :roster) >= c.minParticipants)
             and branch.active = true and pt.active = true
             and pt.status = com.fitmatch.common.enums.PtStatus.ACTIVE
             and exists (select 1 from PtAssignment a where a.ptProfile = pt and a.gymBranch = branch)
@@ -140,7 +143,8 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
             countQuery = "select count(t) " + MARKETPLACE_CATALOG_MATCHES)
     Page<CatalogEntry> searchMarketplaceCatalog(boolean includeTickets, boolean includeGroups, TicketKind ticketKind,
             String keyword, String city, String district, Long branchId, BigDecimal minPrice, BigDecimal maxPrice,
-            LocalDate date, LocalTime time, Pageable pageable);
+            LocalDate date, LocalTime time, LocalDate cutoffDate, LocalTime cutoffTime,
+            List<SessionStatus> roster, Pageable pageable);
 
     @Query("""
             select distinct branch.id as id, branch.name as name, g.gymName as gymName
@@ -156,7 +160,8 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
             """ + OPEN_GROUP + """
             order by g.gymName, branch.name, branch.id
             """)
-    List<CatalogBranch> listGroupCatalogBranches(String city, String district, LocalDate date, LocalTime time);
+    List<CatalogBranch> listGroupCatalogBranches(String city, String district, LocalDate date, LocalTime time,
+            LocalDate cutoffDate, LocalTime cutoffTime, List<SessionStatus> roster);
 
     interface CatalogEntry {
         TicketType getTicketType();

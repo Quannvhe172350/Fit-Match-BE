@@ -70,6 +70,13 @@ public class GroupClassController {
         return ApiResponse.success(classes.update(user.getName(), id, request));
     }
 
+    @DeleteMapping("/gym/group-classes/{id}")
+    @PreAuthorize("hasRole('GYM_OPERATOR')")
+    public ApiResponse<Void> delete(Principal user, @PathVariable Long id) {
+        classes.delete(user.getName(), id);
+        return ApiResponse.success("Group ticket deleted", null);
+    }
+
     @PostMapping("/gym/group-classes/{id}/close")
     @PreAuthorize("hasRole('GYM_OPERATOR')")
     public ApiResponse<com.fitmatch.dto.ticket.GroupClassResponse> close(Principal user, @PathVariable Long id) {

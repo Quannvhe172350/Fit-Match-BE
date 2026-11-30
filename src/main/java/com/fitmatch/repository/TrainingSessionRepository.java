@@ -126,6 +126,15 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
     /** UC-023: thống kê hiệu suất PT — số buổi đã dạy xong / bị huỷ. */
     long countByPtProfile_IdAndStatus(Long ptProfileId, SessionStatus status);
 
+    long countByPtProfile_IdAndStatusIn(Long ptProfileId, java.util.Collection<SessionStatus> statuses);
+
+    long countByPtProfile_IdAndPtAttendanceStatus(Long ptProfileId, com.fitmatch.common.enums.AttendanceStatus status);
+
+    @Query("select count(s) from TrainingSession s where s.ptProfile.id = :ptId and "
+            + "(s.status = com.fitmatch.common.enums.SessionStatus.DONE "
+            + "or s.ptAttendanceStatus = com.fitmatch.common.enums.AttendanceStatus.ABSENT)")
+    long countPastPtAttendance(@Param("ptId") Long ptId);
+
     long countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
             Long ptProfileId, Long branchId, SessionStatus status, LocalDate from);
 

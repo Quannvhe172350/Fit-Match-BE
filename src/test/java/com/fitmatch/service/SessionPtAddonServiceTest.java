@@ -144,25 +144,28 @@ class SessionPtAddonServiceTest {
         verify(wallet).holdForTicket(1L, 10L, addon.getAmount());
     }
 
-    @Test void extensionUsesPurchasedTicketDurationAndPriceForEveryBlock() {
+    @Test void extensionBuysExactlyOnePurchasedTicketDuration() {
         session.getTicket().setWithPt(true);
         session.getTicket().setMinutesPerDay(45);
         session.getTicket().setPtSurchargePerDay(BigDecimal.valueOf(75000));
         session.setPtProfile(pt);
         session.setPtSlotStart(LocalTime.of(8, 0));
         session.setPtSlotEnd(LocalTime.of(8, 45));
-        LocalTime extensionEnd = LocalTime.of(10, 15);
-        when(slots.resolveSlot(11L, 2L, session.getSessionDate(), LocalTime.of(8, 0), 20L, 135))
+        LocalTime extensionEnd = LocalTime.of(9, 30);
+        when(slots.resolveSlot(11L, 2L, session.getSessionDate(), LocalTime.of(8, 0), 20L, 90))
                 .thenReturn(new PtSlotValidator.ResolvedSlot(null, LocalTime.of(8, 0), extensionEnd, List.of()));
-        var selection = new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 0, 2);
+        assertThatThrownBy(() -> service.quote("customer", 20L,
+                new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 0, 2)))
+                .hasMessageContaining("chỉ mua thêm một suất PT");
+        var selection = new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 0, 1);
         BigDecimal amount = service.quote("customer", 20L, selection).amount();
-        assertThat(amount).isEqualByComparingTo("150000");
+        assertThat(amount).isEqualByComparingTo("75000");
         assertThatThrownBy(() -> service.quote("customer", 20L,
                 new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 1)))
-                .hasMessageContaining("thời lượng mỗi buổi ghi trên vé");
+                .hasMessageContaining("đúng một buổi ghi trên vé");
 
-        var result = service.create("customer", 20L, selection, "two-blocks", amount);
-        assertThat(result.extraBlocks()).isEqualTo(2);
+        var result = service.create("customer", 20L, selection, "one-block", amount);
+        assertThat(result.extraBlocks()).isEqualTo(1);
         var order = ArgumentCaptor.forClass(PaymentOrder.class);
         verify(orders).saveAndFlush(order.capture());
         assertThat(session.getPtSlotEnd()).isEqualTo(LocalTime.of(8, 45));
@@ -170,7 +173,7 @@ class SessionPtAddonServiceTest {
         assertThat(service.applyPaid(order.getValue())).isTrue();
         assertThat(session.getPtSlotStart()).isEqualTo(LocalTime.of(8, 0));
         assertThat(session.getPtSlotEnd()).isEqualTo(extensionEnd);
-        assertThat(session.requiredPtMinutes()).isEqualTo(135);
+        assertThat(session.requiredPtMinutes()).isEqualTo(90);
         verify(capacity, atLeastOnce()).assertAvailable(session, LocalTime.of(8, 45), extensionEnd);
         verify(wallet).holdForTicket(1L, 10L, amount);
     }

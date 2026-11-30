@@ -2,12 +2,15 @@ package com.fitmatch.service.impl;
 
 import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.SessionStatus;
+import com.fitmatch.common.enums.SettlementStatus;
 import com.fitmatch.common.enums.TicketKind;
+import com.fitmatch.common.enums.TicketStatus;
 import com.fitmatch.dto.pt.PtSlotCellDto;
 import com.fitmatch.dto.ticket.ScheduleTicketRequest;
 import com.fitmatch.dto.ticket.TicketResponse;
 import com.fitmatch.dto.ticket.TrainingSessionResponse;
 import com.fitmatch.dto.ticket.UpdateSessionPtRequest;
+import com.fitmatch.entity.GroupClass;
 import com.fitmatch.entity.GymBranch;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.entity.Ticket;
@@ -22,11 +25,13 @@ import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.SessionPtCancellationService;
 import com.fitmatch.service.PtSlotQueryService;
 import com.fitmatch.service.TicketSchedulingService;
+import com.fitmatch.service.SettlementService;
 import com.fitmatch.service.support.NotificationDispatcher;
 import com.fitmatch.service.support.PackageDayGenerator;
 import com.fitmatch.service.support.PtSlotValidator;
 import com.fitmatch.service.support.SessionLifecycle;
 import com.fitmatch.service.support.SessionSchedulingValidator;
+import com.fitmatch.service.support.TicketLifecycle;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -65,6 +70,8 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     private final GymBranchRepository branchRepository;
     private final com.fitmatch.service.GroupClassService groupClasses;
     private final com.fitmatch.service.LoyaltyService loyaltyService;
+    private final TicketLifecycle ticketLifecycle;
+    private final SettlementService settlementService;
 
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -204,6 +211,8 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         return slotQueryService.gridForReschedule(targetBranch.getId(), requestedTrainer,
                 date, session.requiredPtMinutes(), sessionId).stream()
                 .filter(cell -> !cell.isTaken() && LocalDateTime.of(date, cell.getStartTime()).isAfter(now))
+                .filter(cell -> !session.getTicket().isSingleSlotRequired()
+                        || cell.getFirstSlotMinutes() == session.getTicket().getMinutesPerDay())
                 .toList();
     }
 
@@ -463,6 +472,9 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "slotStart is required when a PT is selected");
         }
+        if (!LocalDateTime.of(date, slotStart).isAfter(LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE))) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chọn khung giờ chưa bắt đầu");
+        }
         /*
          * KHOÁ hồ sơ PT trước khi kiểm chỗ trống, và giữ tới hết transaction.
          *
@@ -482,12 +494,18 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         PtSlotValidator.ResolvedSlot slot = ptSlotValidator.resolveSlot(
                 ptId, session.getGymBranch().getId(), date, slotStart, session.getId(),
                 session.requiredPtMinutes());
+        if (ticket.isSingleSlotRequired() && java.time.Duration.between(slot.startTime(),
+                slot.slots().getFirst().end()).toMinutes() != ticket.getMinutesPerDay()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chọn một khung giờ có thời lượng đúng bằng một buổi trên vé.");
+        }
         PtProfile pt = session.getPtProfile();
         if (pt == null || !ptId.equals(pt.getId())) {
             pt = ptProfileRepository.findById(ptId)
                     .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
         }
 
+        session.setAttendanceQrHash(null);
+        session.setAttendanceQrExpiresAt(null);
         session.setPtProfile(pt);
         session.setPtAcknowledgedAt(null);
         session.setGymAcknowledgedAt(null);
@@ -516,7 +534,15 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
     public com.fitmatch.dto.ticket.SessionCancellationQuote cancel(String customerUsername,
                                                                     Long sessionId, String reason) {
         TrainingSession session = requireOwnedSession(customerUsername, sessionId);
+        Long groupId = session.getGroupClass() == null ? null : session.getGroupClass().getId();
+        if (groupId != null) {
+            // Same lock order as class cancellation, payment and seat transfers.
+            groupClasses.lockForSeatCancellation(groupId);
+        }
         addonService.lockForMutation(session);
+        if (groupId != null && (session.getGroupClass() == null || !groupId.equals(session.getGroupClass().getId()))) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Lịch lớp đã thay đổi, vui lòng tải lại.");
+        }
         String blocker = cancelBlocker(session);
         if (blocker != null) {
             throw new BusinessException(ErrorCode.INVALID_STATE, blocker);
@@ -553,6 +579,10 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
                         + (reason == null || reason.isBlank() ? "" : ". Lý do: " + clip(reason)));
         sessionRepository.save(session);
 
+        if (groupId != null) {
+            finalizeCancelledGroupTicket(ticket);
+        }
+
         notificationDispatcher.sessionCancelledByCustomer(session, refund, quote.percent(),
                 quote.hoursAhead());
         log.info("Customer {} cancelled session {} ({}h ahead) — refunded {}",
@@ -564,6 +594,17 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
                 quote.hoursAhead(), quote.percent(), refund.add(addonRefund), quote.perDayValue());
         return com.fitmatch.dto.ticket.SessionCancellationQuote.of(session.getId(), combinedQuote,
                 cancelRefundCalculator.tiersFor(ticket), null);
+    }
+
+    private void finalizeCancelledGroupTicket(Ticket ticket) {
+        String reason = "Khách đã hủy suất lớp nhóm";
+        if (ticket.remainingBasePaid().signum() == 0) {
+            ticket.setSettlementStatus(SettlementStatus.REFUNDED);
+            ticketLifecycle.transition(ticket, TicketStatus.REFUNDED, reason);
+        } else {
+            ticketLifecycle.transition(ticket, TicketStatus.USED_UP, reason);
+            settlementService.settleTicketAfterFulfillment(ticket, reason);
+        }
     }
 
     private com.fitmatch.dto.ticket.SessionCancellationQuote quoteOf(TrainingSession session,
@@ -590,7 +631,6 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
      */
     private String cancelBlocker(TrainingSession session) {
         Ticket ticket = session.getTicket();
-        if (session.getGroupClass() != null) return "Liên hệ phòng gym hoặc chọn đổi suất lớp nhóm.";
         if (session.getCheckedInAt() != null || session.getCheckedOutAt() != null) {
             return "Buổi tập đã điểm danh, không thể hủy.";
         }
@@ -606,6 +646,17 @@ public class TicketSchedulingServiceImpl implements TicketSchedulingService {
         if (ticket.getSettlementStatus() != com.fitmatch.common.enums.SettlementStatus.HELD) {
             return "Tiền của vé đang ở trạng thái " + ticket.getSettlementStatus()
                     + " nên không hoàn được. Vui lòng liên hệ phòng gym.";
+        }
+        GroupClass group = session.getGroupClass();
+        if (group != null) {
+            LocalDateTime time = LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+            if (group.getState() == GroupClass.State.CANCELLED
+                    || !LocalDateTime.of(group.getClassDate(), group.getStartTime()).isAfter(time)) {
+                return "Lớp đã hủy hoặc đã bắt đầu, không thể tự hủy suất.";
+            }
+            if (groupClasses.isAwaitingMinimumEnrollmentCancellation(group, time)) {
+                return "Lớp thiếu học viên sau hạn chốt. Hệ thống sẽ tự hủy lớp và hoàn tiền vào ví FitMatch.";
+            }
         }
         return null;
     }

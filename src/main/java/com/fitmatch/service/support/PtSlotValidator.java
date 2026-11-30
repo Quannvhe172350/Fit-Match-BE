@@ -116,6 +116,9 @@ public class PtSlotValidator {
         if (pt.getStatus() != PtStatus.ACTIVE) {
             reasons.add("PT hiện không nhận lịch (trạng thái: " + pt.getStatus() + ")");
         }
+        if (!pt.hasVerifiedEmail()) {
+            reasons.add("PT chưa xác minh email");
+        }
         if (!ptAssignmentRepository.existsByPtProfile_IdAndGymBranch_Id(ptId, branchId)) {
             reasons.add("PT không phụ trách chi nhánh này");
         }

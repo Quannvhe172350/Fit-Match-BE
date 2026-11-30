@@ -98,8 +98,8 @@ public class SessionPtAddonService {
             throw invalid("Buổi tập không còn đủ điều kiện bổ sung PT (hạn là 00:00 ngày tập)");
         }
         if (request.extraHours() < 0 || request.extraHours() > 4 || request.extraBlocks() < 0
-                || request.extraBlocks() > 4 || request.extraHours() > 0 && request.extraBlocks() > 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chọn từ 1 đến 4 suất PT mỗi lần mua thêm.");
+                || request.extraBlocks() > 1 || request.extraHours() > 0 && request.extraBlocks() > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Mỗi lần chỉ mua thêm một suất PT.");
         }
         if (session.getGroupClass() != null) {
             throw invalid("Thời lượng tập do buổi lớp nhóm quy định");
@@ -129,9 +129,9 @@ public class SessionPtAddonService {
         if (request.extraHours() > 0) {
             int base = baseMinutes(ticket);
             int minutes = extraMinutes(ticket, request);
-            if (minutes % base != 0 || minutes / base > 4) {
+            if (minutes != base) {
                 throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                        "Thời lượng mua thêm phải bằng 1 đến 4 lần thời lượng mỗi buổi ghi trên vé.");
+                        "Thời lượng mua thêm phải bằng đúng một buổi ghi trên vé.");
             }
         }
     }
@@ -167,8 +167,12 @@ public class SessionPtAddonService {
             capacity.assertAvailable(session, request.slotStart(), slot.endTime());
             return slot;
         }
-        return slots.resolveSlot(request.ptId(), session.getGymBranch().getId(), session.getSessionDate(),
+        var slot = slots.resolveSlot(request.ptId(), session.getGymBranch().getId(), session.getSessionDate(),
                 request.slotStart(), session.getId(), session.getTicket().getMinutesPerDay());
+        if (session.getTicket().isSingleSlotRequired() && slot.slots().size() != 1) {
+            throw invalid("Chọn một khung giờ có thời lượng đúng bằng một buổi trên vé.");
+        }
+        return slot;
     }
     public Response create(String username, Long sessionId, Request request, String key, BigDecimal expectedAmount) {
         if (request == null || request.ptId() == null || request.slotStart() == null || key == null || key.isBlank() || key.length() > 80) {

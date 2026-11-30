@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -159,6 +160,7 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
             anyRowOf.putIfAbsent(k, row);
         }
 
+        LocalDateTime now = LocalDateTime.now(com.fitmatch.service.support.SessionSchedulingValidator.SCHEDULING_ZONE);
         List<PtSlotCellDto> cells = new ArrayList<>();
         for (Map.Entry<String, List<GymShift>> entry : shiftsByPtDate.entrySet()) {
             PtShiftAssignment row = anyRowOf.get(entry.getKey());
@@ -170,6 +172,7 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
             List<Busy> busyHere = busy.getOrDefault(key(rowPtId, date, null), List.of());
 
             for (LocalTime start : candidateStarts(shifts)) {
+                if (!LocalDateTime.of(date, start).isAfter(now)) continue;
                 List<ShiftSlotResolver.Slot> chain = slotResolver.chainFrom(shifts, start, minutes);
                 // Không ghép đủ thời lượng từ mốc này -> không phải một khung đặt
                 // được, nên KHÔNG hiện. Hiện ra rồi để BE từ chối là mời một cú
@@ -193,6 +196,8 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
                         .date(date)
                         .startTime(start)
                         .endTime(end)
+                        .slotCount(chain.size())
+                        .firstSlotMinutes(java.time.Duration.between(start, chain.getFirst().end()).toMinutes())
                         // Giao khoảng, không so bằng giờ bắt đầu: một buổi dài có
                         // thể chặn nhiều khung bắt đầu khác nhau.
                         .taken(busyHere.stream().anyMatch(b -> slotResolver.overlaps(start, end, b.start(), b.end()))
@@ -215,7 +220,7 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
             return List.of();
         }
         return ptProfileRepository.findAllById(assigned).stream()
-                .filter(p -> p.getStatus() == PtStatus.ACTIVE)
+                .filter(p -> p.getStatus() == PtStatus.ACTIVE && p.hasVerifiedEmail())
                 .map(PtProfile::getId)
                 .toList();
     }

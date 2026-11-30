@@ -41,15 +41,10 @@ public class TicketTypeRequest {
     @Max(value = PlatformTicketConfig.MAX_PACKAGE_DAYS, message = "Số ngày của gói vượt giới hạn {value}.")
     private Integer dayCount;
 
-    /**
-     * Độ dài mỗi buổi tập, tính bằng PHÚT. Bỏ trống = không ràng buộc (nhận mọi
-     * ca). Có giá trị thì khách chỉ đặt được ca dài đúng ngần này.
-     *
-     * <p>Trần 8 tiếng: quá mốc đó thì không còn là một buổi tập mà là cả ngày mở
-     * cửa, và chắc chắn là gõ nhầm đơn vị (nhập giờ vào ô phút).
-     */
-    @Positive(message = "Minutes per day must be positive")
-    @Max(value = 480, message = "Minutes per day must be <= 480")
+    /** Độ dài của một khung đặt lịch, tính bằng phút. */
+    @NotNull(message = "Nhập thời lượng một buổi tập.")
+    @jakarta.validation.constraints.Min(value = 15)
+    @Max(value = 240)
     private Integer minutesPerDay;
 
     @NotNull(message = "Price is required")

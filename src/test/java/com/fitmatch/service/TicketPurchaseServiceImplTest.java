@@ -9,19 +9,25 @@ import com.fitmatch.dto.ticket.TicketQuoteRequest;
 import com.fitmatch.dto.ticket.TicketQuoteResponse;
 import com.fitmatch.entity.GymBranch;
 import com.fitmatch.entity.GymProfile;
+import com.fitmatch.entity.PaymentOrder;
 import com.fitmatch.entity.PlatformTicketConfig;
 import com.fitmatch.entity.Ticket;
 import com.fitmatch.entity.TicketType;
 import com.fitmatch.entity.User;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.repository.GymBranchRepository;
+import com.fitmatch.repository.GymServiceRepository;
+import com.fitmatch.repository.PaymentOrderRepository;
 import com.fitmatch.repository.PlatformTicketConfigRepository;
 import com.fitmatch.repository.TicketRepository;
 import com.fitmatch.repository.TicketTypeRepository;
 import com.fitmatch.repository.UserRepository;
 import com.fitmatch.service.impl.TicketPurchaseServiceImpl;
+import com.fitmatch.service.support.DisputeWindow;
 import com.fitmatch.service.support.TicketPaymentHandler;
 import com.fitmatch.service.support.TicketPriceCalculator;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -35,6 +41,7 @@ import org.mockito.quality.Strictness;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,26 +64,36 @@ class TicketPurchaseServiceImplTest {
     @Mock private com.fitmatch.repository.TicketStatusHistoryRepository ticketStatusHistoryRepository;
     @Mock private com.fitmatch.repository.TrainingSessionRepository trainingSessionRepository;
     @Mock private GymBranchRepository gymBranchRepository;
+    @Mock private GymServiceRepository gymServiceRepository;
     @Mock private UserRepository userRepository;
     @Spy private TicketPriceCalculator priceCalculator = new TicketPriceCalculator();
     @Mock private PlatformTicketConfigRepository ticketConfigRepository;
     @Mock private VoucherService voucherService;
     @Mock private LoyaltyService loyaltyService;
     @Mock private PaymentService paymentService;
+    @Mock private PaymentOrderRepository paymentOrders;
+    @Mock private EntityManager entityManager;
     @Mock private com.fitmatch.service.support.TicketLifecycle ticketLifecycle;
     @Mock private TicketPaymentHandler ticketPaymentHandler;
     @Mock private com.fitmatch.service.support.TicketPromotionReleaser ticketPromotionReleaser;
+    @Mock private DisputeWindow disputeWindow;
+    @Mock private WalletService walletService;
     @InjectMocks private TicketPurchaseServiceImpl service;
 
+    private GymProfile gym;
+    private GymBranch branch;
+    private User customer;
     private TicketType packageType;
 
     @BeforeEach
     void setUp() {
-        GymProfile gym = GymProfile.builder()
+        gym = GymProfile.builder()
                 .id(1L).gymName("Gym A")
                 .verificationStatus(VerificationStatus.APPROVED).active(true)
                 .user(User.builder().id(2L).username("gym1").build())
                 .build();
+        branch = GymBranch.builder().id(BRANCH_ID).name("Chi nhánh 1").gymProfile(gym).active(true).build();
+        customer = User.builder().id(9L).username(USERNAME).fullName("Khách A").build();
         packageType = TicketType.builder()
                 .id(TYPE_ID).gymProfile(gym).name("Gói 10 ngày")
                 .kind(TicketKind.PACKAGE).dayCount(10)
@@ -87,10 +104,9 @@ class TicketPurchaseServiceImplTest {
 
         when(ticketTypeRepository.findById(TYPE_ID)).thenReturn(Optional.of(packageType));
         when(ticketTypeRepository.existsByIdAndBranches_GymBranch_Id(TYPE_ID, BRANCH_ID)).thenReturn(true);
-        when(gymBranchRepository.findById(BRANCH_ID)).thenReturn(Optional.of(
-                GymBranch.builder().id(BRANCH_ID).name("Chi nhánh 1").gymProfile(gym).build()));
-        when(userRepository.findByUsername(USERNAME)).thenReturn(Optional.of(
-                User.builder().id(9L).username(USERNAME).fullName("Khách A").build()));
+        when(gymBranchRepository.findById(BRANCH_ID)).thenReturn(Optional.of(branch));
+        when(userRepository.findByUsername(USERNAME)).thenReturn(Optional.of(customer));
+        when(userRepository.lockByUsername(USERNAME)).thenReturn(Optional.of(customer));
         when(ticketConfigRepository.findTopByOrderByIdDesc()).thenReturn(Optional.of(
                 PlatformTicketConfig.builder().id(1L)
                         .dayTicketExpiryDays(30).packageTicketExpiryDays(90).build()));
@@ -230,5 +246,95 @@ class TicketPurchaseServiceImplTest {
         TicketPurchaseResponse response = service.purchase(USERNAME, request(false));
 
         assertThat(response.getTicket().getStatus()).isEqualTo(TicketStatus.PENDING_PAYMENT);
+    }
+
+    @Test
+    void purchase_withWallet_happyPathDebitsWalletAndConfirmsWithoutQrOrder() {
+        UUID key = UUID.randomUUID();
+        TicketQuoteRequest req = request(false);
+        req.setWalletPaymentKey(key);
+        req.setExpectedWalletAmount(BigDecimal.valueOf(1_000_000));
+
+        TicketPurchaseResponse response = service.purchase(USERNAME, req);
+
+        assertThat(response.getPaymentOrder()).isNull();
+        verify(walletService).payForTicketFromCustomerWallet(any(Ticket.class));
+        verify(ticketPaymentHandler).onWalletPaymentConfirmed(any(Ticket.class));
+        verify(paymentService, never()).createOrderForTicket(any());
+    }
+
+    @Test
+    void purchase_walletIdempotencyReplay_returnsExistingWithoutDoubleCharge() {
+        UUID key = UUID.randomUUID();
+        Ticket existing = Ticket.builder()
+                .id(200L).customer(customer).ticketType(packageType).gymProfile(gym).gymBranch(branch)
+                .kind(TicketKind.PACKAGE).dayCount(10).withPt(false)
+                .unitPrice(BigDecimal.valueOf(1_000_000))
+                .totalAmount(BigDecimal.valueOf(1_000_000))
+                .payableAmount(BigDecimal.valueOf(1_000_000))
+                .status(TicketStatus.ACTIVE)
+                .walletPaymentKey(key.toString())
+                .build();
+        when(ticketRepository.findByCustomer_IdAndWalletPaymentKey(9L, key.toString()))
+                .thenReturn(Optional.of(existing));
+
+        TicketQuoteRequest req = request(false);
+        req.setWalletPaymentKey(key);
+        req.setExpectedWalletAmount(BigDecimal.valueOf(1_000_000));
+
+        TicketPurchaseResponse response = service.purchase(USERNAME, req);
+
+        assertThat(response.getTicket().getId()).isEqualTo(200L);
+        verify(walletService, never()).payForTicketFromCustomerWallet(any());
+        verify(ticketRepository, never()).save(any());
+    }
+
+    @Test
+    void purchase_walletIdempotencyMismatch_throwsInvalidState() {
+        UUID key = UUID.randomUUID();
+        Ticket existing = Ticket.builder()
+                .id(200L).customer(customer).ticketType(packageType).gymProfile(gym).gymBranch(branch)
+                .kind(TicketKind.PACKAGE).dayCount(10).withPt(false)
+                .unitPrice(BigDecimal.valueOf(1_000_000))
+                .totalAmount(BigDecimal.valueOf(1_000_000))
+                .payableAmount(BigDecimal.valueOf(1_000_000))
+                .status(TicketStatus.ACTIVE)
+                .walletPaymentKey(key.toString())
+                .build();
+        when(ticketRepository.findByCustomer_IdAndWalletPaymentKey(9L, key.toString()))
+                .thenReturn(Optional.of(existing));
+
+        TicketQuoteRequest req = request(true);
+        req.setWalletPaymentKey(key);
+        req.setExpectedWalletAmount(BigDecimal.valueOf(3_000_000));
+
+        assertThatThrownBy(() -> service.purchase(USERNAME, req))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(com.fitmatch.common.enums.ErrorCode.INVALID_STATE);
+        verify(walletService, never()).payForTicketFromCustomerWallet(any());
+    }
+
+    @Test
+    void cancelUnpaid_locksOrderAndTicketAndReleasesPromotions() {
+        Ticket pending = Ticket.builder()
+                .id(100L).customer(customer).ticketType(packageType).gymProfile(gym).gymBranch(branch)
+                .kind(TicketKind.PACKAGE).dayCount(10)
+                .unitPrice(BigDecimal.valueOf(1_000_000))
+                .totalAmount(BigDecimal.valueOf(1_000_000))
+                .payableAmount(BigDecimal.valueOf(1_000_000))
+                .status(TicketStatus.PENDING_PAYMENT)
+                .build();
+        PaymentOrder order = PaymentOrder.builder().id(55L).ticket(pending).build();
+        when(ticketRepository.findByIdAndCustomer_Username(100L, USERNAME)).thenReturn(Optional.of(pending));
+        when(paymentOrders.findByTicket_Id(100L)).thenReturn(Optional.of(order));
+
+        service.cancelUnpaid(USERNAME, 100L);
+
+        verify(entityManager).refresh(order, LockModeType.PESSIMISTIC_WRITE);
+        verify(entityManager).refresh(pending, LockModeType.PESSIMISTIC_WRITE);
+        verify(ticketLifecycle).transition(pending, TicketStatus.CANCELLED, "Cancelled by customer before payment");
+        verify(paymentService).cancelTicketOrderIfPending(100L);
+        verify(ticketPromotionReleaser).release(pending);
     }
 }

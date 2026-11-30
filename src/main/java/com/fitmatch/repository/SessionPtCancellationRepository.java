@@ -16,6 +16,8 @@ import java.util.Optional;
 @Repository
 public interface SessionPtCancellationRepository extends JpaRepository<SessionPtCancellation, Long> {
 
+    long countByFormerPtProfile_Id(Long ptId);
+
     Optional<SessionPtCancellation> findFirstByTrainingSession_IdAndStatusOrderByIdDesc(
             Long sessionId, PtCancellationStatus status);
 

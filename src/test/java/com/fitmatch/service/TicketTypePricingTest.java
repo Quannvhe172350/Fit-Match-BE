@@ -34,6 +34,7 @@ class TicketTypePricingTest {
     @Mock private TicketTypeRepository tickets;
     @Mock private com.fitmatch.repository.TrainingSessionRepository sessions;
     @Mock private GymBranchRepository branches;
+    @Mock private com.fitmatch.repository.GymShiftRepository shifts;
     @Mock private GymProfileResolver gyms;
     @Mock private SystemConfigService configs;
     private TicketTypeServiceImpl service;
@@ -41,13 +42,13 @@ class TicketTypePricingTest {
 
     @BeforeEach
     void setUp() {
-        service = new TicketTypeServiceImpl(tickets, branches, gyms, new GymPricingPolicy(configs), sessions);
+        service = new TicketTypeServiceImpl(tickets, branches, gyms, new GymPricingPolicy(configs), sessions, shifts);
         lenient().when(configs.findLong(GymPricingPolicy.MAX_TICKET_PRICE_KEY)).thenReturn(1_000_000L);
         lenient().when(configs.findLong(GymPricingPolicy.MAX_PT_SURCHARGE_KEY)).thenReturn(200_000L);
     }
 
     private TicketTypeRequest request(String price, String pt) {
-        return TicketTypeRequest.builder().name("Gói tập").kind(TicketKind.PACKAGE).dayCount(10)
+        return TicketTypeRequest.builder().name("Gói tập").kind(TicketKind.PACKAGE).dayCount(10).minutesPerDay(60)
                 .price(new BigDecimal(price)).ptSurchargePerDay(new BigDecimal(pt))
                 .branchIds(List.of(2L)).build();
     }
@@ -72,6 +73,7 @@ class TicketTypePricingTest {
         when(gyms.requireApprovedGym("gym")).thenReturn(gym);
         when(branches.findById(2L)).thenReturn(Optional.of(GymBranch.builder().id(2L).gymProfile(gym).active(true).build()));
         when(tickets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(shifts.existsByGymBranch_IdAndActiveTrueAndSlotMinutes(2L, 60)).thenReturn(true);
         var result = service.create("gym", request("1000000", "200000"));
         assertThat(result.getPrice()).isEqualByComparingTo("1000000");
         assertThat(result.getPriceWithPt()).isEqualByComparingTo("3000000");

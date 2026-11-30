@@ -16,12 +16,13 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Integration test chạy TOÀN BỘ migration (V1 -> V36) trên MariaDB thật rồi
+ * Integration test chạy TOÀN BỘ migration (V1 -> V117) trên MariaDB thật rồi
  * kiểm tra schema — lấp khoảng trống mà unit test mock-based không thấy được
  * (đặc biệt lớp bug P0-3: giá trị enum Java lệch cột ENUM DB, chỉ lộ khi
  * INSERT/định nghĩa cột).
@@ -92,12 +93,15 @@ class FlywayMigrationTest {
                         .contains("'" + t.name() + "'");
             }
 
-            // --- V32/V33/V36: cột @Version optimistic lock ---
+            // --- V32/V33/V36/V115: cột @Version optimistic lock ---
             for (String table : List.of("tickets", "training_sessions", "ticket_types", "disputes",
-                    "refund_requests", "withdrawal_requests", "payment_orders", "gym_profiles")) {
+                    "refund_requests", "withdrawal_requests", "payment_orders", "gym_profiles",
+                    "payment_transactions")) {
                 assertThat(hasColumn(c, table, "version"))
                         .as(table + ".version").isTrue();
             }
+            assertThat(isNullable(c, "payment_transactions", "version"))
+                    .as("payment_transactions.version must be NOT NULL (V115)").isFalse();
 
             // --- V61: ví đa chủ sở hữu + hạ tầng chi trả ---
             for (String column : List.of("owner_type", "user_id")) {
@@ -298,6 +302,124 @@ class FlywayMigrationTest {
             // V80: escrow đã reset, sổ cái ví có bút toán số dư đầu kỳ.
             assertThat(columnType(c, "wallet_transactions", "type"))
                     .as("wallet_transactions.type must accept ADJUSTMENT").contains("'ADJUSTMENT'");
+
+            // --- V97-V117: slot release, PT addons, refresh sessions, group classes, PT birth_date, V117 ---
+            // V97 + V112: occupying_pt_id là generated column và miễn trừ ghế lớp nhóm (group_class_id is null).
+            assertThat(hasColumn(c, "training_sessions", "occupying_pt_id"))
+                    .as("training_sessions.occupying_pt_id (V97)").isTrue();
+            assertThat(columnExtra(c, "training_sessions", "occupying_pt_id"))
+                    .as("training_sessions.occupying_pt_id must be generated")
+                    .containsIgnoringCase("GENERATED");
+            String occupyingExpr = generationExpression(c, "training_sessions", "occupying_pt_id");
+            String normalizedOccupyingExpr = occupyingExpr == null
+                    ? ""
+                    : occupyingExpr.replace("`", "").replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+            assertThat(normalizedOccupyingExpr)
+                    .as("training_sessions.occupying_pt_id expression after V112")
+                    .contains("group_class_id is null")
+                    .contains("pt_profile_id");
+            assertThat(hasIndexColumn(c, "training_sessions", "uk_session_pt_slot", "occupying_pt_id"))
+                    .as("uk_session_pt_slot uses occupying_pt_id (V97)").isTrue();
+
+            // V98 + V110 + V111: PT add-on trả phí và gia hạn theo block/giờ.
+            assertThat(tableExists(c, "session_pt_addons"))
+                    .as("session_pt_addons (V98)").isTrue();
+            assertThat(hasColumn(c, "session_pt_addons", "active_session_id"))
+                    .as("session_pt_addons.active_session_id (V98)").isTrue();
+            assertThat(columnExtra(c, "session_pt_addons", "active_session_id"))
+                    .as("session_pt_addons.active_session_id must be generated")
+                    .containsIgnoringCase("GENERATED");
+            assertThat(hasIndex(c, "session_pt_addons", "uk_pt_addon_active"))
+                    .as("session_pt_addons.uk_pt_addon_active").isTrue();
+            assertThat(hasIndex(c, "session_pt_addons", "uk_pt_addon_request"))
+                    .as("session_pt_addons.uk_pt_addon_request").isTrue();
+            assertThat(hasColumn(c, "session_pt_addons", "extra_hours"))
+                    .as("session_pt_addons.extra_hours (V110)").isTrue();
+            assertThat(hasColumn(c, "session_pt_addons", "extra_blocks"))
+                    .as("session_pt_addons.extra_blocks (V111)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "pt_addon_paid"))
+                    .as("training_sessions.pt_addon_paid (V98)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "paid_pt_duration_minutes"))
+                    .as("training_sessions.paid_pt_duration_minutes (V110)").isTrue();
+            assertThat(hasColumn(c, "payment_orders", "pt_addon_id"))
+                    .as("payment_orders.pt_addon_id (V98)").isTrue();
+            assertThat(isNullable(c, "payment_orders", "ticket_id"))
+                    .as("payment_orders.ticket_id nullable after V98").isTrue();
+
+            // V100-V109: ownership file riêng tư, refresh sessions, attendance, wallet ticket payment.
+            assertThat(tableExists(c, "private_file_uploads"))
+                    .as("private_file_uploads (V100)").isTrue();
+            assertThat(hasColumn(c, "session_pt_cancellations", "version"))
+                    .as("session_pt_cancellations.version (V101)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "pt_acknowledged_at"))
+                    .as("training_sessions.pt_acknowledged_at (V101)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "gym_acknowledged_at"))
+                    .as("training_sessions.gym_acknowledged_at (V101)").isTrue();
+            assertThat(tableExists(c, "refresh_sessions"))
+                    .as("refresh_sessions (V102)").isTrue();
+            assertThat(columnType(c, "payment_transactions", "anomaly"))
+                    .as("payment_transactions.anomaly widened (V104)").isEqualTo("varchar(32)");
+            assertThat(hasColumn(c, "training_sessions", "attendance_status"))
+                    .as("training_sessions.attendance_status (V105)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "checked_out_at"))
+                    .as("training_sessions.checked_out_at (V107)").isTrue();
+            assertThat(hasColumn(c, "tickets", "wallet_payment_key"))
+                    .as("tickets.wallet_payment_key (V108)").isTrue();
+            assertThat(hasColumn(c, "training_sessions", "pt_attendance_status"))
+                    .as("training_sessions.pt_attendance_status (V109)").isTrue();
+            assertThat(hasColumn(c, "pt_certifications", "review_status"))
+                    .as("pt_certifications.review_status (V109)").isTrue();
+
+            // V112 + V114 + V116: lớp nhóm (group_classes), min_participants, check constraint, start_checked_at.
+            assertThat(tableExists(c, "group_classes"))
+                    .as("group_classes (V112)").isTrue();
+            for (String column : List.of("gym_branch_id", "pt_profile_id", "ticket_type_id", "class_name",
+                    "class_key", "class_date", "start_time", "end_time", "duration_minutes", "seat_price",
+                    "capacity", "state", "min_participants", "start_checked_at")) {
+                assertThat(hasColumn(c, "group_classes", column))
+                        .as("group_classes." + column).isTrue();
+            }
+            assertThat(isNullable(c, "group_classes", "min_participants"))
+                    .as("group_classes.min_participants NOT NULL (V114)").isFalse();
+            assertThat(hasCheckConstraint(c, "group_classes", "ck_group_participant_range"))
+                    .as("group_classes.ck_group_participant_range (V114)").isTrue();
+            assertThat(isNullable(c, "group_classes", "start_checked_at"))
+                    .as("group_classes.start_checked_at nullable (V116)").isTrue();
+            assertThat(hasIndex(c, "group_classes", "idx_group_class_start_check"))
+                    .as("group_classes.idx_group_class_start_check (V116)").isTrue();
+
+            assertThat(hasColumn(c, "tickets", "group_class_id"))
+                    .as("tickets.group_class_id (V112)").isTrue();
+            assertThat(isNullable(c, "tickets", "group_class_id"))
+                    .as("tickets.group_class_id nullable").isTrue();
+            assertThat(hasIndex(c, "tickets", "idx_tickets_group_customer"))
+                    .as("tickets.idx_tickets_group_customer (V112)").isTrue();
+
+            assertThat(hasColumn(c, "training_sessions", "group_class_id"))
+                    .as("training_sessions.group_class_id (V112)").isTrue();
+            assertThat(isNullable(c, "training_sessions", "group_class_id"))
+                    .as("training_sessions.group_class_id nullable").isTrue();
+            assertThat(hasIndex(c, "training_sessions", "idx_sessions_group_status"))
+                    .as("training_sessions.idx_sessions_group_status (V112)").isTrue();
+
+            // V113: ngày sinh PT.
+            assertThat(columnType(c, "pt_profiles", "birth_date"))
+                    .as("pt_profiles.birth_date must be DATE (V113)").isEqualTo("date");
+            assertThat(isNullable(c, "pt_profiles", "birth_date"))
+                    .as("pt_profiles.birth_date nullable").isTrue();
+
+            // V117: migration sửa dữ liệu seed chạy sạch và nằm trong lịch sử đã áp dụng.
+            assertThat(flyway.info().pending())
+                    .as("no pending migrations after migrate()").isEmpty();
+            assertThat(flyway.info().current().getVersion()
+                    .compareTo(MigrationVersion.fromVersion("117")))
+                    .as("schema must be migrated at least to V117")
+                    .isGreaterThanOrEqualTo(0);
+            assertThat(Arrays.stream(flyway.info().applied())
+                    .anyMatch(info -> info.getVersion() != null
+                            && "117".equals(info.getVersion().getVersion())))
+                    .as("V117 repair migration applied cleanly")
+                    .isTrue();
         }
     }
 
@@ -449,17 +571,38 @@ class FlywayMigrationTest {
         }
     }
 
-    private static boolean isNullable(Connection c, String table, String column) throws SQLException {
+    private static boolean hasIndexColumn(Connection c, String table, String indexName, String column)
+            throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "select IS_NULLABLE from information_schema.COLUMNS "
-                        + "where TABLE_SCHEMA = ? and TABLE_NAME = ? and COLUMN_NAME = ?")) {
+                "select count(*) from information_schema.STATISTICS "
+                        + "where TABLE_SCHEMA = ? and TABLE_NAME = ? and INDEX_NAME = ? and COLUMN_NAME = ?")) {
             ps.setString(1, SCHEMA);
             ps.setString(2, table);
-            ps.setString(3, column);
+            ps.setString(3, indexName);
+            ps.setString(4, column);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() && "YES".equals(rs.getString(1));
+                return rs.next() && rs.getInt(1) > 0;
             }
         }
+    }
+
+    private static boolean hasCheckConstraint(Connection c, String table, String constraintName)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "select count(*) from information_schema.TABLE_CONSTRAINTS "
+                        + "where TABLE_SCHEMA = ? and TABLE_NAME = ? "
+                        + "and CONSTRAINT_NAME = ? and CONSTRAINT_TYPE = 'CHECK'")) {
+            ps.setString(1, SCHEMA);
+            ps.setString(2, table);
+            ps.setString(3, constraintName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getInt(1) > 0;
+            }
+        }
+    }
+
+    private static boolean isNullable(Connection c, String table, String column) throws SQLException {
+        return "YES".equals(columnMetadata(c, table, column, "IS_NULLABLE"));
     }
 
     private static int rowCount(Connection c, String table) throws SQLException {
@@ -486,8 +629,21 @@ class FlywayMigrationTest {
     }
 
     private static String columnType(Connection c, String table, String column) throws SQLException {
+        return columnMetadata(c, table, column, "COLUMN_TYPE");
+    }
+
+    private static String columnExtra(Connection c, String table, String column) throws SQLException {
+        return columnMetadata(c, table, column, "EXTRA");
+    }
+
+    private static String generationExpression(Connection c, String table, String column) throws SQLException {
+        return columnMetadata(c, table, column, "GENERATION_EXPRESSION");
+    }
+
+    private static String columnMetadata(Connection c, String table, String column, String metadataField)
+            throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "select COLUMN_TYPE from information_schema.COLUMNS "
+                "select " + metadataField + " from information_schema.COLUMNS "
                         + "where TABLE_SCHEMA = ? and TABLE_NAME = ? and COLUMN_NAME = ?")) {
             ps.setString(1, SCHEMA);
             ps.setString(2, table);

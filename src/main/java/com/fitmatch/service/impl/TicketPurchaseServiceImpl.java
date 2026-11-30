@@ -183,6 +183,7 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
                 .kind(type.getKind())
                 .dayCount(type.getDayCount())
                 .minutesPerDay(type.getMinutesPerDay())
+                .singleSlotRequired(type.isSingleSlotRequired())
                 .withPt(request.isWithPt())
                 .unitPrice(type.getPrice())
                 .ptSurchargePerDay(request.isWithPt() ? type.getPtSurchargePerDay() : null)

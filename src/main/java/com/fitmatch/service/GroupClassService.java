@@ -59,6 +59,7 @@ import java.util.Objects;
 @RequiredArgsConstructor
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class GroupClassService {
+    private static final int MINIMUM_ENROLLMENT_CHECK_HOURS = 3;
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final List<SessionStatus> ROSTER = List.of(SessionStatus.SCHEDULED, SessionStatus.DONE);
 
@@ -90,6 +91,7 @@ public class GroupClassService {
             BigDecimal minPrice, BigDecimal maxPrice,
             org.springframework.data.domain.Pageable pageable) {
         var now = now();
+        var cutoff = now.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS);
         var sort = org.springframework.data.domain.Sort.by(pageable.getSort().stream().map(order -> {
             String property = switch (order.getProperty()) {
                 case "price" -> "catalogPrice";
@@ -106,7 +108,7 @@ public class GroupClassService {
                 : kind == CatalogKind.PACKAGE ? TicketKind.PACKAGE : null;
         return ticketTypes.searchMarketplaceCatalog(kind != CatalogKind.GROUP, ticketKind == null, ticketKind,
                 cleanFilter(keyword), cleanFilter(city), cleanFilter(district), branchId, minPrice, maxPrice,
-                now.toLocalDate(), now.toLocalTime(), page).map(entry -> {
+                now.toLocalDate(), now.toLocalTime(), cutoff.toLocalDate(), cutoff.toLocalTime(), ROSTER, page).map(entry -> {
                     GroupClass group = entry.getGroupClass();
                     GroupClassResponse publicGroup = group == null ? null : response(group, now);
                     return com.fitmatch.dto.ticket.MarketplaceTicketTypeResponse.of(entry.getTicketType(), publicGroup);
@@ -116,8 +118,9 @@ public class GroupClassService {
     @Transactional(readOnly = true)
     public List<TicketTypeRepository.CatalogBranch> publicCatalogBranches(String city, String district) {
         var now = now();
+        var cutoff = now.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS);
         return ticketTypes.listGroupCatalogBranches(cleanFilter(city), cleanFilter(district),
-                now.toLocalDate(), now.toLocalTime());
+                now.toLocalDate(), now.toLocalTime(), cutoff.toLocalDate(), cutoff.toLocalTime(), ROSTER);
     }
 
     private static String cleanFilter(String value) {
@@ -145,6 +148,7 @@ public class GroupClassService {
                         username, from, to);
         LocalDateTime now = now();
         return records.stream()
+                .filter(group -> !group.isDeleted())
                 .map(group -> response(group, now))
                 .toList();
     }
@@ -190,6 +194,17 @@ public class GroupClassService {
         return response(group, now());
     }
 
+    public void delete(String username, Long id) {
+        GroupClass group = lock(id);
+        requireGymOwner(group, username);
+        if (group.isDeleted()) return;
+        if (!canDelete(group, now())) {
+            throw conflict("Chỉ xóa được vé nhóm chưa có lịch học viên hoặc thanh toán đang chờ.");
+        }
+        group.setState(GroupClass.State.CANCELLED);
+        group.setDeleted(true);
+    }
+
     public GroupClassResponse close(String username, Long id) {
         GroupClass group = lock(id);
         requireGymOwner(group, username);
@@ -218,20 +233,27 @@ public class GroupClassService {
     @Transactional(readOnly = true)
     public List<Long> classesDueForStartCheck() {
         LocalDateTime now = now();
-        return classes.findUncheckedStartedClassIds(now.toLocalDate(), now.toLocalTime(), GroupClass.State.CANCELLED);
+        LocalDateTime cutoff = now.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS);
+        return classes.findClassesDueForEvaluation(now.toLocalDate(), now.toLocalTime(),
+                cutoff.toLocalDate(), cutoff.toLocalTime(), GroupClass.State.CANCELLED, ROSTER);
     }
 
     public void evaluateStart(Long id) {
         GroupClass group = lock(id);
         LocalDateTime now = now();
-        if (group.getStartCheckedAt() != null || group.getState() == GroupClass.State.CANCELLED || startsAfter(group, now)) {
+        if (group.getStartCheckedAt() != null || group.getState() == GroupClass.State.CANCELLED
+                || startsAfter(group, now.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS))) {
             return;
         }
-        long confirmed = sessions.countByGroupClass_IdAndStatusIn(id, ROSTER);
-        if (confirmed < group.getMinParticipants() || !gymAvailable(group.getGymBranch()) || !ptAvailable(group)) {
-            String reason = confirmed < group.getMinParticipants() ? "Lớp không đủ số học viên tối thiểu"
-                    : "Phòng gym hoặc PT không còn phục vụ được lớp";
-            cancelGroup(group, now, reason);
+        if (hasTooFewParticipants(group)) {
+            cancelGroup(group, now, "Lớp không đủ số học viên tối thiểu");
+            return;
+        }
+        if (startsAfter(group, now)) {
+            return;
+        }
+        if (!gymAvailable(group.getGymBranch()) || !ptAvailable(group)) {
+            cancelGroup(group, now, "Phòng gym hoặc PT không còn phục vụ được lớp");
             return;
         }
         group.setState(GroupClass.State.CLOSED);
@@ -270,7 +292,7 @@ public class GroupClassService {
             }
             sessionLifecycle.transition(session, SessionStatus.CANCELLED, reason);
             refunds.refundCancelledGroupSeat(ticket, reason);
-            notifications.sessionCancelledByGym(session);
+            notifications.groupClassCancelled(session, reason);
         }
     }
 
@@ -355,8 +377,7 @@ public class GroupClassService {
         LocalDateTime now = now();
         return order.getStatus() == PaymentStatus.PENDING && order.getExpiresAt().isAfter(now)
                 && ticket.getStatus() == TicketStatus.PENDING_PAYMENT
-                && group.getState() != GroupClass.State.CANCELLED && startsAfter(group, now)
-                && gymAvailable(group.getGymBranch()) && ptAvailable(group);
+                && group.getState() != GroupClass.State.CANCELLED && canAcceptEnrollment(group, now);
     }
 
     public void confirmSeat(Ticket ticket) {
@@ -473,6 +494,17 @@ public class GroupClassService {
         return classes.lockById(id).orElseThrow(() -> new ResourceNotFoundException("Group class", id));
     }
 
+    public void lockForSeatCancellation(Long id) {
+        database.refresh(lock(id), LockModeType.PESSIMISTIC_WRITE);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isAwaitingMinimumEnrollmentCancellation(GroupClass group, LocalDateTime time) {
+        return group.getStartCheckedAt() == null
+                && !startsAfter(group, time.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS))
+                && hasTooFewParticipants(group);
+    }
+
     private void requireGymOwner(GroupClass group, String username) {
         if (!group.getGymBranch().getGymProfile().getUser().getUsername().equals(username)) {
             throw new ResourceNotFoundException("Group class", group.getId());
@@ -480,7 +512,8 @@ public class GroupClassService {
     }
 
     private void requireEditable(GroupClass group) {
-        if (group.getState() != GroupClass.State.OPEN || !startsAfter(group, now()) || hasCommitments(group)) {
+        if (group.isDeleted() || group.getState() != GroupClass.State.OPEN
+                || !startsAfter(group, now()) || hasCommitments(group)) {
             throw conflict("Chỉ có thể sửa lớp sắp diễn ra chưa có suất đăng ký");
         }
     }
@@ -490,12 +523,19 @@ public class GroupClassService {
                 || sessions.existsByGroupClass_Id(group.getId());
     }
 
+    private boolean canDelete(GroupClass group, LocalDateTime time) {
+        return (group.getState() == GroupClass.State.CANCELLED || startsAfter(group, time))
+                && !hasCommitments(group);
+    }
+
     private GroupClassResponse response(GroupClass group, LocalDateTime now) {
         long confirmed = sessions.countByGroupClass_IdAndStatusIn(group.getId(), ROSTER);
         long occupied = tickets.countPendingGroupSeats(group.getId(), now) + confirmed;
         boolean editable = group.getState() == GroupClass.State.OPEN && startsAfter(group, now)
                 && occupied == 0 && !sessions.existsByGroupClass_Id(group.getId());
-        return GroupClassResponse.of(group, occupied, confirmed, editable);
+        boolean deletable = !group.isDeleted() && (group.getState() == GroupClass.State.CANCELLED || startsAfter(group, now))
+                && occupied == 0 && !sessions.existsByGroupClass_Id(group.getId());
+        return GroupClassResponse.of(group, occupied, confirmed, editable, deletable);
     }
 
     private long occupied(Long id, LocalDateTime now) {
@@ -557,12 +597,22 @@ public class GroupClassService {
     }
 
     private boolean isOpen(GroupClass group, LocalDateTime now) {
-        return group.getState() == GroupClass.State.OPEN && startsAfter(group, now)
-                && gymAvailable(group.getGymBranch()) && ptAvailable(group);
+        return group.getState() == GroupClass.State.OPEN && canAcceptEnrollment(group, now);
+    }
+
+    private boolean canAcceptEnrollment(GroupClass group, LocalDateTime now) {
+        return startsAfter(group, now) && gymAvailable(group.getGymBranch()) && ptAvailable(group)
+                && (startsAfter(group, now.plusHours(MINIMUM_ENROLLMENT_CHECK_HOURS))
+                    || !hasTooFewParticipants(group));
+    }
+
+    private boolean hasTooFewParticipants(GroupClass group) {
+        return sessions.countByGroupClass_IdAndStatusIn(group.getId(), ROSTER) < group.getMinParticipants();
     }
 
     private boolean ptAvailable(GroupClass group) {
         return group.getPtProfile().getStatus() == PtStatus.ACTIVE && group.getPtProfile().isActive()
+                && group.getPtProfile().hasVerifiedEmail()
                 && assignments.existsByPtProfile_IdAndGymBranch_Id(group.getPtProfile().getId(), group.getGymBranch().getId());
     }
 
