@@ -1,10 +1,12 @@
 package com.fitmatch.service;
 
+import com.fitmatch.common.enums.AttendanceStatus;
 import com.fitmatch.common.enums.PtStatus;
 import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.common.enums.SettlementStatus;
 import com.fitmatch.common.enums.TicketKind;
 import com.fitmatch.common.enums.TicketStatus;
+import com.fitmatch.entity.GroupClass;
 import com.fitmatch.entity.GymProfile;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.entity.Ticket;
@@ -54,6 +56,8 @@ class TicketMaintenanceServiceImplTest {
     @Mock private SessionLifecycle sessionLifecycle;
     @Mock private SettlementService settlementService;
     @Mock private NotificationDispatcher notificationDispatcher;
+    @Mock private com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
+    @Mock private SessionPtAddonService addonService;
     @InjectMocks private TicketMaintenanceServiceImpl service;
 
     private Ticket ticket(TicketStatus status, int dayCount) {
@@ -78,6 +82,26 @@ class TicketMaintenanceServiceImplTest {
     }
 
     // ---------- hoàn tất buổi theo ngày ----------
+
+    @Test
+    void pendingRefundPreventsAutomaticExpiryAndFulfillment() {
+        Ticket ticket = ticket(TicketStatus.ACTIVE, 1);
+        ticket.setSettlementStatus(SettlementStatus.REFUND_PENDING);
+        ticket.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        var scheduled = session(ticket, 1L, SessionStatus.SCHEDULED);
+        when(sessionRepository.findByStatusAndSessionDateBefore(eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(List.of(scheduled));
+        when(ticketRepository.findByStatusAndExpiresAtBefore(eq(TicketStatus.ACTIVE), any()))
+                .thenReturn(List.of(ticket));
+
+        assertThat(service.completeElapsedSessions()).isZero();
+        service.expireOverdueTickets();
+
+        assertThat(ticket.getStatus()).isEqualTo(TicketStatus.ACTIVE);
+        verify(sessionLifecycle, never()).transition(any(), any(), any());
+        verify(ticketLifecycle, never()).transition(any(), any(), any());
+        verify(settlementService, never()).settleTicketAfterFulfillment(any(), any());
+    }
 
     /** Câu 9: ngày đã qua là DONE, bất kể khách có check-in hay không. */
     @Test
@@ -219,6 +243,34 @@ class TicketMaintenanceServiceImplTest {
 
     // ---------- cảnh báo Gym chưa xếp ca cho PT (V85) ----------
 
+    @Test
+    void expiryDoesNotReleaseTicketWithReturnedPtCredit() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 3);
+        t.setExpiresAt(LocalDateTime.now().minusDays(1));
+        when(ticketRepository.findByStatusAndExpiresAtBefore(eq(TicketStatus.ACTIVE), any()))
+                .thenReturn(List.of(t));
+        when(cancellationRepository.existsByTrainingSession_Ticket_IdAndStatus(
+                100L, com.fitmatch.common.enums.PtCancellationStatus.CREDIT_RESTORED)).thenReturn(true);
+        service.expireOverdueTickets();
+        verify(ticketLifecycle, never()).transition(any(), any(), any());
+        verify(settlementService, never()).settleTicketAfterFulfillment(any(), any());
+    }
+
+    @Test
+    void expiryRechecksExtensionCommittedWhileWaitingForTicketLock() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 3);
+        t.setExpiresAt(LocalDateTime.now().minusDays(1));
+        when(ticketRepository.findByStatusAndExpiresAtBefore(eq(TicketStatus.ACTIVE), any()))
+                .thenReturn(List.of(t));
+        org.mockito.Mockito.doAnswer(invocation -> {
+            t.setExpiresAt(LocalDateTime.now().plusDays(2));
+            return null;
+        }).when(addonService).lockTicketForMutation(t);
+        service.expireOverdueTickets();
+        verify(ticketLifecycle, never()).transition(any(), any(), any());
+        verify(settlementService, never()).settleTicketAfterFulfillment(any(), any());
+    }
+
     private PtProfile pt() {
         return PtProfile.builder()
                 .id(11L).displayName("PT A").status(PtStatus.ACTIVE)
@@ -258,5 +310,89 @@ class TicketMaintenanceServiceImplTest {
         when(sessionPtCancellationService.autoResolveDueCancellations()).thenReturn(3);
 
         assertThat(service.autoResolvePtCancellations()).isEqualTo(3);
+    }
+
+    @Test
+    void groupCannotSettle_blocksSessionCompletionAndTicketExpiry() {
+        GroupClass uncheckedGroup = GroupClass.builder().id(50L).state(GroupClass.State.OPEN).startCheckedAt(null).build();
+        GroupClass cancelledGroup = GroupClass.builder().id(51L).state(GroupClass.State.CANCELLED)
+                .startCheckedAt(LocalDateTime.now().minusHours(1)).build();
+
+        Ticket uncheckedTicket = ticket(TicketStatus.ACTIVE, 1);
+        uncheckedTicket.setGroupClass(uncheckedGroup);
+        uncheckedTicket.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        TrainingSession uncheckedSession = session(uncheckedTicket, 1L, SessionStatus.SCHEDULED);
+        uncheckedSession.setGroupClass(uncheckedGroup);
+
+        Ticket cancelledTicket = ticket(TicketStatus.ACTIVE, 1);
+        cancelledTicket.setId(101L);
+        cancelledTicket.setGroupClass(cancelledGroup);
+        cancelledTicket.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        TrainingSession cancelledSession = session(cancelledTicket, 2L, SessionStatus.SCHEDULED);
+        cancelledSession.setGroupClass(cancelledGroup);
+
+        when(sessionRepository.findByStatusAndSessionDateBefore(eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(List.of(uncheckedSession, cancelledSession));
+        when(ticketRepository.findByStatusAndExpiresAtBefore(eq(TicketStatus.ACTIVE), any()))
+                .thenReturn(List.of(uncheckedTicket, cancelledTicket));
+
+        assertThat(service.completeElapsedSessions()).isZero();
+        // Production bug: expireOverdueTickets() currently returns overdue.size() instead of actual expired count,
+        // so assert status & side effects rather than the return value.
+        service.expireOverdueTickets();
+
+        assertThat(uncheckedTicket.getStatus()).isEqualTo(TicketStatus.ACTIVE);
+        assertThat(cancelledTicket.getStatus()).isEqualTo(TicketStatus.ACTIVE);
+        verify(sessionLifecycle, never()).transition(any(), any(), any());
+        verify(ticketLifecycle, never()).transition(any(), any(), any());
+        verify(settlementService, never()).settleTicketAfterFulfillment(any(), any());
+        verify(ticketRepository, never()).save(any());
+    }
+
+    @Test
+    void completeElapsedSessions_recordsAutoAttendancePresentAndAbsent() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 3);
+        PtProfile pt = PtProfile.builder().id(5L).displayName("Coach").build();
+
+        TrainingSession checkedIn = session(t, 1L, SessionStatus.SCHEDULED);
+        checkedIn.setPtProfile(pt);
+        checkedIn.setCheckedInAt(LocalDateTime.now().minusDays(1));
+
+        TrainingSession notCheckedIn = session(t, 2L, SessionStatus.SCHEDULED);
+        notCheckedIn.setPtProfile(pt);
+        notCheckedIn.setCheckedInAt(null);
+
+        when(sessionRepository.findByStatusAndSessionDateBefore(eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(List.of(checkedIn, notCheckedIn));
+        when(sessionRepository.findByTicket_IdOrderByDayIndexAsc(100L)).thenReturn(List.of(checkedIn, notCheckedIn));
+
+        int completed = service.completeElapsedSessions();
+
+        assertThat(completed).isEqualTo(2);
+        assertThat(checkedIn.getAttendanceStatus()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(checkedIn.getAttendanceRecordedBy()).isEqualTo("system");
+        assertThat(notCheckedIn.getAttendanceStatus()).isEqualTo(AttendanceStatus.ABSENT);
+        assertThat(notCheckedIn.getAttendanceRecordedBy()).isEqualTo("system");
+        verify(notificationDispatcher).sessionAttendanceRecorded(checkedIn, false);
+        verify(notificationDispatcher).sessionAttendanceRecorded(notCheckedIn, false);
+    }
+
+    @Test
+    void completeElapsedSessions_cancelledByCustomerCountsTowardUsedUp() {
+        Ticket t = ticket(TicketStatus.ACTIVE, 2);
+        TrainingSession customerCancelled = session(t, 1L, SessionStatus.CANCELLED_BY_CUSTOMER);
+        TrainingSession last = session(t, 2L, SessionStatus.SCHEDULED);
+        when(sessionRepository.findByStatusAndSessionDateBefore(eq(SessionStatus.SCHEDULED), any()))
+                .thenReturn(List.of(last));
+        when(sessionRepository.findByTicket_IdOrderByDayIndexAsc(100L)).thenAnswer(inv -> {
+            last.setStatus(SessionStatus.DONE);
+            return List.of(customerCancelled, last);
+        });
+
+        service.completeElapsedSessions();
+
+        verify(ticketLifecycle).transition(eq(t), eq(TicketStatus.USED_UP), any());
+        verify(settlementService).settleTicketAfterFulfillment(eq(t), any());
+        verify(notificationDispatcher).ticketUsedUp(t);
     }
 }

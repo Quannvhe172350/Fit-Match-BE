@@ -15,8 +15,10 @@ import java.util.Set;
 
 import static com.fitmatch.common.enums.SessionStatus.CANCELLED;
 import static com.fitmatch.common.enums.SessionStatus.CANCELLED_BY_CUSTOMER;
+import static com.fitmatch.common.enums.SessionStatus.CANCELLED_BY_GYM;
 import static com.fitmatch.common.enums.SessionStatus.DONE;
 import static com.fitmatch.common.enums.SessionStatus.SCHEDULED;
+import static com.fitmatch.common.enums.SessionStatus.PT_REBOOK_AVAILABLE;
 
 /**
  * State machine của một ngày tập — tách hẳn khỏi {@link TicketLifecycle} vì vé
@@ -32,7 +34,9 @@ import static com.fitmatch.common.enums.SessionStatus.SCHEDULED;
 public class SessionLifecycle {
 
     private static final Map<SessionStatus, Set<SessionStatus>> ALLOWED = Map.of(
-            SCHEDULED, Set.of(DONE, CANCELLED, CANCELLED_BY_CUSTOMER),
+            SCHEDULED, Set.of(DONE, CANCELLED, CANCELLED_BY_CUSTOMER, CANCELLED_BY_GYM, PT_REBOOK_AVAILABLE),
+            PT_REBOOK_AVAILABLE, Set.of(SCHEDULED, CANCELLED),
+            CANCELLED_BY_GYM, Set.of(SCHEDULED),
             DONE, Set.of(),
             CANCELLED, Set.of(),
             // Khách đã huỷ và đã nhận tiền: không quay lại được. Huỷ cả vé về sau

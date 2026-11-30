@@ -20,6 +20,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.LocalDate;
+
 /**
  * Hồ sơ Personal Trainer (UC-23..30). Quan hệ 1-1 với {@link User}.
  * Một user (ban đầu ROLE_CUSTOMER) nộp hồ sơ -> PENDING; Admin duyệt -> APPROVED + nâng role ROLE_PT.
@@ -43,6 +45,10 @@ public class PtProfile extends BaseEntity {
     @JoinColumn(name = "user_id", nullable = false, unique = true)
     private User user;
 
+    public boolean hasVerifiedEmail() {
+        return user != null && user.isEmailVerified();
+    }
+
     /**
      * Gym chịu trách nhiệm quản lý PT (UC-019). Nullable ở DB vì các hồ sơ PT
      * self-registered cũ (mô hình trước) không thuộc Gym nào; hồ sơ mới luôn có Gym.
@@ -65,6 +71,9 @@ public class PtProfile extends BaseEntity {
 
     @Column(name = "experience_years")
     private Integer experienceYears;
+
+    @Column(name = "birth_date")
+    private LocalDate birthDate;
 
     /**
      * @deprecated mô hình PT self-verification đã bỏ (UC-019 mới); giữ cột cho dữ liệu cũ.

@@ -11,6 +11,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
@@ -30,11 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDate;
 import java.util.List;
 
-/**
- * Phía Gym trong mô hình vé. Cố ý KHÔNG có accept / reject / cancel /
- * assign-pt / reschedule: gym không duyệt và không can thiệp lịch của khách
- * nữa (quyết định #7). Thao tác duy nhất là xác nhận buổi có PT kèm ảnh.
- */
+/** Lịch tập, xác nhận và xử lý buổi đã đặt của phòng gym. */
 @RestController
 @RequestMapping("/api/gym")
 @RequiredArgsConstructor
@@ -44,6 +42,35 @@ import java.util.List;
 public class GymCalendarController {
 
     private final GymTicketService gymTicketService;
+    private final com.fitmatch.service.SessionPtCancellationService cancellationService;
+
+    public record CancelByGymRequest(@NotBlank @Size(max = 300) String reason) {}
+
+    @PostMapping("/sessions/{id}/cancel")
+    public ResponseEntity<ApiResponse<TrainingSessionResponse>> cancel(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody CancelByGymRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(gymTicketService.cancel(user.getUsername(), id, request.reason())));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/sessions/{id}/pt")
+    public ResponseEntity<ApiResponse<TrainingSessionResponse>> reassignPt(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody com.fitmatch.dto.ticket.UpdateSessionPtRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(gymTicketService.reassignPt(user.getUsername(), id, request)));
+    }
+
+    @PostMapping("/sessions/{id}/acknowledge")
+    public ResponseEntity<ApiResponse<TrainingSessionResponse>> acknowledge(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.success(gymTicketService.acknowledge(user.getUsername(), id)));
+    }
+
+    @GetMapping("/pt-cancellations")
+    public ResponseEntity<ApiResponse<PageResponse<com.fitmatch.dto.ticket.SessionPtCancellationDto>>> cancellations(
+            @AuthenticationPrincipal UserDetails user, @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(cancellationService.gymHistory(user.getUsername(), pageable)));
+    }
 
     @Operation(summary = "Lịch tập của một chi nhánh, gom sẵn theo ngày",
             description = "Actor: **Gym Operator**. Hỏi ĐÚNG khoảng ngày đang xem (tối đa 92 ngày) — "

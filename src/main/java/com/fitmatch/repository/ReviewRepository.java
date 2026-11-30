@@ -30,6 +30,10 @@ public interface ReviewRepository extends JpaRepository<Review, Long> {
 
     Page<Review> findByPtProfile_IdAndStatusOrderByIdDesc(Long ptProfileId, ReviewStatus status, Pageable pageable);
 
+    Page<Review> findAllByOrderByIdDesc(Pageable pageable);
+
+    Page<Review> findByStatusOrderByIdDesc(ReviewStatus status, Pageable pageable);
+
     /**
      * V94: đánh giá của CHÍNH khách, tách theo loại. Cùng lý do với
      * {@link #findOwnedByType}: đánh giá PT cũng lưu gymProfile nên danh sách

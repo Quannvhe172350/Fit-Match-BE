@@ -137,18 +137,28 @@ class NotificationDispatcherLinkTest {
                 .publishEvent(org.mockito.ArgumentMatchers.any(Object.class));
     }
 
-    /**
-     * Ngoại lệ có chủ ý của quy ước "thông báo cấp buổi tập về /schedule": lời
-     * mời đánh giá phải rơi xuống chỗ ĐÁNH GIÁ ĐƯỢC. Thả khách xuống lịch tháng
-     * là bắt họ tự nhớ ra buổi nào rồi đi tìm ô ngày đúng, trong khi
-     * /profile/reviews có sẵn danh sách buổi đang chờ chấm.
-     */
     @Test
-    void reviewInvites_landOnTheReviewPage() {
+    void reviewInvites_openTheCompletedSessionOrPendingGymReviews() {
         dispatcher.sessionDoneReviewPt(sessionWithPt(ticket()));
         dispatcher.ticketUsedUp(ticket());
 
-        assertThat(publishedLinks()).containsOnly("/profile/reviews");
+        assertThat(publishedLinks()).containsExactly("/schedule?date=2026-08-25&sessionId=42", "/profile/reviews");
+    }
+
+    @Test
+    void cancelledGroupClass_tellsTheCustomerWhyAndWhereTheRefundGoes() {
+        TrainingSession session = session(ticket());
+        session.setGroupClass(com.fitmatch.entity.GroupClass.builder().className("Yoga nhóm").build());
+
+        dispatcher.groupClassCancelled(session, "Lớp không đủ số học viên tối thiểu");
+
+        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        NotificationEvent event = (NotificationEvent) captor.getValue();
+        assertThat(event.username()).isEqualTo(session.getTicket().getCustomer().getUsername());
+        assertThat(event.title()).isEqualTo("Lớp nhóm đã hủy");
+        assertThat(event.body()).contains("Yoga nhóm", "sẽ không mở", "không đủ số học viên", "ví FitMatch");
+        assertThat(event.link()).isEqualTo("/schedule?date=2026-08-25&sessionId=42");
     }
 
     // ---------- hạ tầng ----------

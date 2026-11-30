@@ -20,18 +20,22 @@ import lombok.Setter;
 public class UpdateGymProfileRequest {
 
     @Size(max = 150)
+    @jakarta.validation.constraints.Pattern(regexp = "(?s).*[^\\p{Z}\\s].*")
     private String gymName;
 
     @Size(max = 2000)
     private String description;
 
     @Size(max = 255)
+    @jakarta.validation.constraints.Pattern(regexp = "(?s).*[^\\p{Z}\\s].*")
     private String address;
 
     @Size(max = 100)
+    @jakarta.validation.constraints.Pattern(regexp = "(?s).*[^\\p{Z}\\s].*")
     private String city;
 
     @Size(max = 100)
+    @jakarta.validation.constraints.Pattern(regexp = "(?s).*[^\\p{Z}\\s].*")
     private String district;
 
     /** Số tổng đài của gym — không bắt buộc, nhưng đã điền thì phải gọi được. */

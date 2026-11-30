@@ -36,6 +36,7 @@ class AdminGymVerificationServiceImplTest {
     void approve_pending_promotesUserToGymOperator() {
         User user = User.builder().id(1L).username("ops").role(Role.ROLE_CUSTOMER).build();
         GymProfile profile = GymProfile.builder().id(8L).user(user)
+                .address("21 Test Street").phone("0901234567")
                 .verificationStatus(VerificationStatus.PENDING).active(false).build();
         when(gymProfileRepository.findById(8L)).thenReturn(Optional.of(profile));
         when(gymDocumentRepository.findByGymProfile_Id(8L)).thenReturn(List.of());
@@ -45,6 +46,16 @@ class AdminGymVerificationServiceImplTest {
         assertThat(profile.getVerificationStatus()).isEqualTo(VerificationStatus.APPROVED);
         assertThat(profile.isActive()).isTrue();
         assertThat(user.getRole()).isEqualTo(Role.ROLE_GYM_OPERATOR);
+    }
+
+    @Test
+    void approve_requiresContactDetailsForLegacyPendingProfiles() {
+        GymProfile profile = GymProfile.builder().id(8L)
+                .verificationStatus(VerificationStatus.PENDING).active(false).build();
+        when(gymProfileRepository.findById(8L)).thenReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> service.approve(8L, "admin")).isInstanceOf(BusinessException.class);
+        assertThat(profile.getVerificationStatus()).isEqualTo(VerificationStatus.PENDING);
     }
 
     @Test

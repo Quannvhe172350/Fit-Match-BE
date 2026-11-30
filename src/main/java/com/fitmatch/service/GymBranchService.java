@@ -16,6 +16,8 @@ public interface GymBranchService {
     /** UC-51: vô hiệu hoá chi nhánh. */
     void deactivate(String username, Long id);
 
+    BranchResponse reactivate(String username, Long id);
+
     /** UC-52: liệt kê chi nhánh của Gym mình. */
     List<BranchResponse> list(String username);
 

@@ -7,8 +7,8 @@ import org.springframework.data.domain.Pageable;
 
 public interface AdminGymVerificationService {
 
-    /** UC-45: liệt kê yêu cầu xác minh Gym theo trạng thái (mặc định PENDING). */
-    PageResponse<GymProfileResponse> list(VerificationStatus status, Pageable pageable);
+    /** UC-45: tìm hồ sơ gym theo tên hoặc tài khoản, với bộ lọc trạng thái tùy chọn. */
+    PageResponse<GymProfileResponse> list(VerificationStatus status, String search, Pageable pageable);
 
     /** UC-45: xem chi tiết một yêu cầu xác minh Gym (kèm tài liệu). */
     GymProfileResponse detail(Long profileId);

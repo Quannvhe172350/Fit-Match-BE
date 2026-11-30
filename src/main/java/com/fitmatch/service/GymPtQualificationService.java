@@ -1,9 +1,12 @@
 package com.fitmatch.service;
 
+import com.fitmatch.common.response.PageResponse;
 import com.fitmatch.dto.pt.CertificationRequest;
 import com.fitmatch.dto.pt.CertificationResponse;
 import com.fitmatch.dto.pt.PtDocumentDto;
 import com.fitmatch.dto.pt.PtDocumentResponse;
+import com.fitmatch.dto.pt.PendingPtCertificationResponse;
+import org.springframework.data.domain.Pageable;
 
 import java.util.List;
 
@@ -19,6 +22,10 @@ public interface GymPtQualificationService {
     void deleteCertification(String gymUsername, Long ptId, Long certId);
 
     List<CertificationResponse> listCertifications(String gymUsername, Long ptId);
+
+    PageResponse<PendingPtCertificationResponse> listPendingCertifications(String gymUsername, Pageable pageable);
+
+    CertificationResponse reviewCertification(String gymUsername, Long ptId, Long certId, boolean approved);
 
     PtDocumentResponse addDocument(String gymUsername, Long ptId, PtDocumentDto request);
 

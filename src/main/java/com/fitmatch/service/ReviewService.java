@@ -1,6 +1,7 @@
 package com.fitmatch.service;
 
 import com.fitmatch.common.enums.ReportStatus;
+import com.fitmatch.common.enums.ReviewStatus;
 import com.fitmatch.common.response.PageResponse;
 import com.fitmatch.dto.review.ModerateReviewRequest;
 import com.fitmatch.dto.review.RatingSummaryResponse;
@@ -61,6 +62,8 @@ public interface ReviewService {
                                             Pageable pageable);
 
     // ----- Moderator/Admin (UC-071) -----
+    PageResponse<ReviewResponse> reviewsForModeration(ReviewStatus status, Pageable pageable);
+
     PageResponse<ReviewReportResponse> reports(ReportStatus status, Pageable pageable);
 
     ReviewResponse moderate(String moderatorUsername, Long reviewId, ModerateReviewRequest request);

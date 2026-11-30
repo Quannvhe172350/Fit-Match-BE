@@ -91,7 +91,7 @@ class SessionLifecycleTest {
         assertThat(SessionStatus.values())
                 .containsExactlyInAnyOrder(
                         SessionStatus.SCHEDULED, SessionStatus.DONE, SessionStatus.CANCELLED,
-                        SessionStatus.CANCELLED_BY_CUSTOMER);
+                        SessionStatus.CANCELLED_BY_CUSTOMER, SessionStatus.PT_REBOOK_AVAILABLE, SessionStatus.CANCELLED_BY_GYM);
     }
 
     /** V94: khách tự huỷ được một ngày đang đặt trước. */

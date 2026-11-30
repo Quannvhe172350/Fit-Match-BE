@@ -3,7 +3,6 @@ package com.fitmatch.service.impl;
 import com.fitmatch.common.enums.ErrorCode;
 import com.fitmatch.common.enums.LeaveScope;
 import com.fitmatch.common.enums.LeaveStatus;
-import com.fitmatch.common.enums.PtCancellationStatus;
 import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.common.response.PageResponse;
 import com.fitmatch.dto.gym.GymLeavePolicyDto;
@@ -13,9 +12,6 @@ import com.fitmatch.entity.GymProfile;
 import com.fitmatch.entity.GymShift;
 import com.fitmatch.entity.PtLeaveRequest;
 import com.fitmatch.entity.PtProfile;
-import com.fitmatch.entity.PtShiftAssignment;
-import com.fitmatch.entity.SessionPtCancellation;
-import com.fitmatch.entity.Ticket;
 import com.fitmatch.entity.TrainingSession;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
@@ -24,13 +20,11 @@ import com.fitmatch.repository.GymShiftRepository;
 import com.fitmatch.repository.PtLeaveRequestRepository;
 import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.repository.PtShiftAssignmentRepository;
-import com.fitmatch.repository.SessionPtCancellationRepository;
 import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.PtLeaveRequestService;
 import com.fitmatch.service.SystemConfigService;
 import com.fitmatch.service.support.NotificationDispatcher;
-import com.fitmatch.service.support.PtDayRefundCalculator;
-import com.fitmatch.service.support.SessionLifecycle;
+import com.fitmatch.service.support.SessionSchedulingValidator;
 import com.fitmatch.service.support.ShiftSlotResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -39,40 +33,22 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/**
- * Đơn xin nghỉ của PT — chỗ duy nhất PT tác động lên lịch của chính mình sau
- * khi Gym trở thành chủ lịch (V85).
- *
- * <p>Ba ràng buộc nghiệp vụ nặng nằm ở {@link #submit}:
- * <ol>
- *   <li>không chồng đơn đang hiệu lực;</li>
- *   <li>hạn mức đơn/tháng của Gym (quyết định §4.2, bật-tắt được);</li>
- *   <li>số giờ báo trước khi đơn đè lên buổi khách đã đặt (quyết định §4.1,
- *       Admin cấu hình qua {@code pt.leave.min-lead-hours}).</li>
- * </ol>
- *
- * <p>Và một luồng đặc biệt ở {@link #approve}: đơn phủ lên buổi SCHEDULED thì
- * KHÔNG bị chặn — PT bị gỡ khỏi buổi, buổi giữ nguyên trạng thái, và quyền
- * quyết định chuyển sang KHÁCH (đổi PT hay nhận hoàn phụ phí PT của ngày đó).
- */
+/** Đơn nghỉ của PT, có hiệu lực sau khi gym duyệt. */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
-
-    /** Dùng khi Admin chưa cấu hình / cấu hình sai định dạng. */
-    private static final long DEFAULT_MIN_LEAD_HOURS = 48L;
-
-    private static final String CONFIG_MIN_LEAD_HOURS = "pt.leave.min-lead-hours";
 
     /** Đơn còn hiệu lực — tiêu hạn mức và chặn đơn chồng lên. */
     private static final Set<LeaveStatus> EFFECTIVE =
@@ -82,16 +58,15 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
     private static final int MAX_LEAVE_DAYS = 366;
 
     private final PtLeaveRequestRepository leaveRepository;
+    private final com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
     private final PtProfileRepository ptProfileRepository;
     private final GymProfileRepository gymProfileRepository;
     private final GymShiftRepository shiftRepository;
     private final PtShiftAssignmentRepository assignmentRepository;
     private final TrainingSessionRepository sessionRepository;
-    private final SessionPtCancellationRepository cancellationRepository;
+    private final jakarta.persistence.EntityManager entityManager;
     private final SystemConfigService systemConfigService;
     private final ShiftSlotResolver slotResolver;
-    private final PtDayRefundCalculator refundCalculator;
-    private final SessionLifecycle sessionLifecycle;
     private final NotificationDispatcher notificationDispatcher;
 
     // ==================== Phía PT ====================
@@ -105,9 +80,11 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtLeaveRequestResponse submit(String ptUsername, PtLeaveRequestCreate request) {
+        privateDocuments.requireOwnedAttachment(ptUsername, request.getAttachmentUrl());
         PtProfile pt = requirePt(ptUsername);
+        lockPt(pt.getId());
         GymProfile gym = pt.getGymProfile();
         if (gym == null) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
@@ -119,20 +96,24 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
         LocalDate to = request.getToDate();
         if (to.isBefore(from)) {
             reasons.add("ngày kết thúc phải sau hoặc bằng ngày bắt đầu");
-        } else if (from.datesUntil(to.plusDays(1)).count() > MAX_LEAVE_DAYS) {
+        } else if (ChronoUnit.DAYS.between(from, to) >= MAX_LEAVE_DAYS) {
             reasons.add("khoảng nghỉ tối đa " + MAX_LEAVE_DAYS + " ngày một đơn");
         }
-        if (to.isBefore(LocalDate.now())) {
+        if (from.isBefore(LocalDate.now(SessionSchedulingValidator.SCHEDULING_ZONE))) {
             reasons.add("không thể xin nghỉ cho ngày đã qua");
         }
 
-        Set<GymShift> shifts = resolveShifts(pt, request, reasons);
+        Set<GymShift> shifts = reasons.isEmpty() ? resolveShifts(pt, request, reasons) : Set.of();
         if (request.getScope() == LeaveScope.TIME_RANGE) {
             if (request.getStartTime() == null || request.getEndTime() == null) {
                 reasons.add("phạm vi theo khoảng giờ phải có giờ bắt đầu và giờ kết thúc");
             } else if (!request.getStartTime().isBefore(request.getEndTime())) {
                 reasons.add("giờ kết thúc phải sau giờ bắt đầu");
             }
+        }
+        String reason = request.getReason() == null ? "" : request.getReason().strip();
+        if (reason.isBlank()) {
+            reasons.add("vui lòng nhập lý do");
         }
         if (!reasons.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
@@ -152,12 +133,10 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
                 .startTime(request.getScope() == LeaveScope.TIME_RANGE ? request.getStartTime() : null)
                 .endTime(request.getScope() == LeaveScope.TIME_RANGE ? request.getEndTime() : null)
                 .shifts(shifts)
-                .reason(request.getReason().trim())
+                .reason(reason)
                 .attachmentUrl(request.getAttachmentUrl())
                 .status(LeaveStatus.PENDING)
                 .build();
-
-        assertEnoughLeadTime(leave);
 
         PtLeaveRequest saved = leaveRepository.save(leave);
         notificationDispatcher.ptLeaveSubmitted(gym.getUser(), pt.getDisplayName(), saved);
@@ -171,6 +150,7 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
     public PtLeaveRequestResponse cancel(String ptUsername, Long requestId) {
         PtLeaveRequest leave = leaveRepository.findByIdAndPtProfile_User_Username(requestId, ptUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Leave request", requestId));
+        entityManager.refresh(leave, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if (leave.getStatus() != LeaveStatus.PENDING) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Chỉ huỷ được đơn đang chờ duyệt (hiện: " + leave.getStatus() + ")");
@@ -204,33 +184,35 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtLeaveRequestResponse approve(String gymUsername, Long requestId) {
-        PtLeaveRequest leave = requirePendingOfGym(gymUsername, requestId);
-        ptProfileRepository.lockById(leave.getPtProfile().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("PT profile", leave.getPtProfile().getId()));
+        PtLeaveRequest leave = requireOfGym(gymUsername, requestId);
+        // Slot booking takes the same PT lock before validating availability.
+        lockPt(leave.getPtProfile().getId());
+        lockPending(leave);
+        LocalDateTime now = LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+        assertNoGroupClassConflict(leave, now);
+        List<TrainingSession> affected = affectedSessions(leave, now);
+        if (!affected.isEmpty()) {
+            TrainingSession first = affected.getFirst();
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Khung giờ xin nghỉ trùng "
+                    + affected.size() + " buổi PT đã đặt (ví dụ: " + first.getSessionDate()
+                    + " " + first.getPtSlotStart() + "). Hãy xử lý các buổi trùng trước khi duyệt.");
+        }
 
         leave.setStatus(LeaveStatus.APPROVED);
         leave.setReviewedBy(gymUsername);
-        leave.setReviewedAt(LocalDateTime.now());
+        leave.setReviewedAt(now);
         leaveRepository.saveAndFlush(leave);
 
-        // The same PT lock as booking serializes approval with slot validation.
-        // READ_COMMITTED sees bookings committed before this lock was acquired.
-        List<TrainingSession> affected = affectedSessions(leave);
-        for (TrainingSession session : affected) {
-            detachPtAndAskCustomer(leave, session);
-        }
-
-        notificationDispatcher.ptLeaveApproved(
-                leave.getPtProfile().getUser(), leave, affected.size());
-        log.info("Gym {} approved leave {} — {} session(s) handed back to customers",
-                gymUsername, requestId, affected.size());
+        notificationDispatcher.ptLeaveApproved(leave.getPtProfile().getUser(), leave, 0);
+        log.info("Gym {} approved leave {}", gymUsername, requestId);
         return PtLeaveRequestResponse.of(leave);
     }
 
     @Override
     @Transactional
     public PtLeaveRequestResponse reject(String gymUsername, Long requestId, String reason) {
-        PtLeaveRequest leave = requirePendingOfGym(gymUsername, requestId);
+        PtLeaveRequest leave = requireOfGym(gymUsername, requestId);
+        lockPending(leave);
         leave.setStatus(LeaveStatus.REJECTED);
         leave.setRejectReason(reason);
         leave.setReviewedBy(gymUsername);
@@ -308,47 +290,6 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
         }
     }
 
-    /**
-     * Quyết định §4.1: đơn đè lên buổi khách đã đặt phải được nộp trước N giờ,
-     * N do Admin cấu hình. Chặn CỨNG — PT báo muộn thì phòng gym xử lý ngoài hệ
-     * thống, hệ thống không nhận đơn để tránh khoá slot sát giờ khiến khách
-     * không kịp tìm PT khác.
-     *
-     * <p>Đơn không đè lên buổi nào thì không áp ràng buộc này: PT được báo bận
-     * cho khung giờ trống bất cứ lúc nào.
-     */
-    private void assertEnoughLeadTime(PtLeaveRequest leave) {
-        List<TrainingSession> affected = affectedSessions(leave);
-        if (affected.isEmpty()) {
-            return;
-        }
-        long minLeadHours = minLeadHours();
-        LocalDateTime now = LocalDateTime.now();
-
-        TrainingSession earliest = null;
-        LocalDateTime earliestStart = null;
-        for (TrainingSession session : affected) {
-            LocalDateTime start = LocalDateTime.of(session.getSessionDate(), session.getPtSlotStart());
-            if (earliestStart == null || start.isBefore(earliestStart)) {
-                earliestStart = start;
-                earliest = session;
-            }
-        }
-        long hoursLeft = ChronoUnit.HOURS.between(now, earliestStart);
-        if (hoursLeft < minLeadHours) {
-            throw new BusinessException(ErrorCode.INVALID_STATE,
-                    "Buổi tập ngày " + earliest.getSessionDate() + " lúc " + earliest.getPtSlotStart()
-                            + " chỉ còn " + Math.max(hoursLeft, 0) + " giờ, trong khi quy định là báo"
-                            + " trước ít nhất " + minLeadHours + " giờ. Liên hệ phòng gym để xử lý"
-                            + " trường hợp đột xuất.");
-        }
-    }
-
-    private long minLeadHours() {
-        Long configured = systemConfigService.findLong(CONFIG_MIN_LEAD_HOURS);
-        return configured == null || configured < 0 ? DEFAULT_MIN_LEAD_HOURS : configured;
-    }
-
     // ==================== Buổi bị ảnh hưởng ====================
 
     /**
@@ -358,29 +299,38 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
      * <p>Chỉ SCHEDULED: buổi DONE đã diễn ra và buổi CANCELLED đã đóng, không
      * được đụng tới (edge case §7.10).
      */
-    private List<TrainingSession> affectedSessions(PtLeaveRequest leave) {
+    private void assertNoGroupClassConflict(PtLeaveRequest leave, LocalDateTime now) {
         Long ptId = leave.getPtProfile().getId();
-        LocalDate from = leave.getFromDate().isBefore(LocalDate.now())
-                ? LocalDate.now() : leave.getFromDate();
+        var groups = sessionRepository.occupyingGroupClasses(List.of(ptId), leave.getFromDate(), leave.getToDate());
+        for (var group : groups) {
+            var date = group.getClassDate();
+            if (!LocalDateTime.of(date, group.getEndTime()).isAfter(now)) continue;
+            if (leaveConflicts(leave, date, group.getStartTime(), group.getEndTime(), group.getGymBranch())) {
+                throw new BusinessException(ErrorCode.INVALID_STATE,
+                        "Khung giờ xin nghỉ đang có lớp nhóm. Hãy xử lý lớp trước khi duyệt.");
+            }
+        }
+    }
+
+    private List<TrainingSession> affectedSessions(PtLeaveRequest leave, LocalDateTime now) {
+        Long ptId = leave.getPtProfile().getId();
+        LocalDate from = leave.getFromDate().isBefore(now.toLocalDate())
+                ? now.toLocalDate() : leave.getFromDate();
         List<TrainingSession> affected = new ArrayList<>();
 
         for (LocalDate date = from; !date.isAfter(leave.getToDate()); date = date.plusDays(1)) {
             List<TrainingSession> sessions = sessionRepository
                     .findByPtProfile_IdAndSessionDateAndStatusIn(
                             ptId, date, List.of(SessionStatus.SCHEDULED));
-            if (sessions.isEmpty()) {
-                continue;
-            }
-            List<PtShiftAssignment> shiftsOfDay = assignmentRepository.findActiveByPtAndDate(ptId, date);
             for (TrainingSession session : sessions) {
-                if (session.getPtSlotStart() == null) {
+                if (session.getGroupClass() != null || session.getCheckedOutAt() != null
+                        || session.getPtSlotStart() == null) {
                     continue;
                 }
-                GymShift shift = shiftOf(shiftsOfDay, session);
-                if (slotResolver.leaveCovers(leave, date, session.getPtSlotStart(),
-                        session.getPtSlotEnd() != null
-                                ? session.getPtSlotEnd() : session.getPtSlotStart().plusMinutes(1),
-                        shift)) {
+                var end = session.getPtSlotEnd() == null
+                        ? session.getPtSlotStart().plusMinutes(1) : session.getPtSlotEnd();
+                if (!LocalDateTime.of(date, end).isAfter(now)) continue;
+                if (leaveConflicts(leave, date, session.getPtSlotStart(), end, session.getGymBranch())) {
                     affected.add(session);
                 }
             }
@@ -388,60 +338,14 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
         return affected;
     }
 
-    /** Ca chứa khung giờ của buổi — null khi buổi nằm ngoài mọi ca hiện có. */
-    private GymShift shiftOf(List<PtShiftAssignment> shiftsOfDay, TrainingSession session) {
-        for (PtShiftAssignment assignment : shiftsOfDay) {
-            GymShift shift = assignment.getGymShift();
-            if (!session.getPtSlotStart().isBefore(shift.getStartTime())
-                    && session.getPtSlotStart().isBefore(shift.getEndTime())) {
-                return shift;
-            }
+    private boolean leaveConflicts(PtLeaveRequest leave, LocalDate date,
+                                   LocalTime start, LocalTime end, com.fitmatch.entity.GymBranch branch) {
+        if (leave.getScope() == LeaveScope.SHIFT) {
+            return branch != null && leave.getShifts().stream()
+                    .anyMatch(shift -> shift.getGymBranch().getId().equals(branch.getId())
+                            && slotResolver.overlaps(start, end, shift.getStartTime(), shift.getEndTime()));
         }
-        return null;
-    }
-
-    /**
-     * Quyết định §4.1: gỡ PT khỏi buổi và chuyển quyền quyết định cho khách.
-     *
-     * <p>Buổi KHÔNG đổi trạng thái và KHÔNG bị huỷ — vé có giá trị cả ngày, mất
-     * PT không phải mất quyền vào tập. Đây cũng chính là quy ước sẵn có của
-     * {@code SessionLifecycle}: thêm/bỏ PT ghi {@code recordNote}, không transition.
-     */
-    private void detachPtAndAskCustomer(PtLeaveRequest leave, TrainingSession session) {
-        // Buổi đã có một quyết định treo (PT thay thế cũng xin nghỉ) thì đóng
-        // dòng cũ lại trước, tránh hai dòng PENDING cùng trỏ vào một buổi.
-        cancellationRepository
-                .findFirstByTrainingSession_IdAndStatusOrderByIdDesc(
-                        session.getId(), PtCancellationStatus.PENDING_CUSTOMER)
-                .ifPresent(open -> {
-                    open.setStatus(PtCancellationStatus.REPLACED);
-                    open.setResolvedAt(LocalDateTime.now());
-                    cancellationRepository.save(open);
-                });
-
-        PtProfile formerPt = session.getPtProfile();
-        java.time.LocalTime formerSlotStart = session.getPtSlotStart();
-        cancellationRepository.save(SessionPtCancellation.builder()
-                .trainingSession(session)
-                .leaveRequest(leave)
-                .formerPtProfile(formerPt)
-                .formerSlotStart(session.getPtSlotStart())
-                .formerSlotEnd(session.getPtSlotEnd())
-                .status(PtCancellationStatus.PENDING_CUSTOMER)
-                .build());
-
-        session.setPtProfile(null);
-        session.setPtSlotStart(null);
-        session.setPtSlotEnd(null);
-        sessionLifecycle.recordNote(session,
-                "PT #" + formerPt.getId() + " nghỉ theo đơn #" + leave.getId()
-                        + " — chờ khách chọn PT thay thế hoặc nhận hoàn phụ phí");
-        sessionRepository.save(session);
-
-        Ticket ticket = session.getTicket();
-        BigDecimal estimated = refundCalculator.refundForOneDay(ticket);
-        notificationDispatcher.sessionPtCancelled(
-                session, formerPt.getDisplayName(), formerSlotStart, estimated);
+        return slotResolver.leaveCovers(leave, date, start, end, null);
     }
 
     // ==================== helpers ====================
@@ -455,32 +359,45 @@ public class PtLeaveRequestServiceImpl implements PtLeaveRequestService {
             reasons.add("phạm vi theo ca phải chọn ít nhất một ca");
             return new LinkedHashSet<>();
         }
-        // Chỉ chấp nhận ca thuộc chi nhánh PT được phân công — nếu không PT của
-        // Gym A có thể xin nghỉ một ca của Gym B.
-        Set<Long> allowed = new LinkedHashSet<>();
+        var roster = assignmentRepository.findActiveByPtBetween(
+                pt.getId(), request.getFromDate(), request.getToDate());
+        Set<Long> rosterShiftIds = new LinkedHashSet<>();
+        roster.forEach(assignment -> rosterShiftIds.add(assignment.getGymShift().getId()));
+        Map<Long, GymShift> availableShifts = new HashMap<>();
         for (GymShift shift : shiftRepository.findActiveShiftsOfPtBranches(pt.getId())) {
-            allowed.add(shift.getId());
+            if (rosterShiftIds.contains(shift.getId())) {
+                availableShifts.put(shift.getId(), shift);
+            }
         }
         Set<GymShift> shifts = new LinkedHashSet<>();
         for (Long shiftId : request.getShiftIds()) {
-            if (!allowed.contains(shiftId)) {
-                reasons.add("ca #" + shiftId + " không thuộc chi nhánh bạn phụ trách");
-                continue;
+            GymShift shift = availableShifts.get(shiftId);
+            if (shift == null) {
+                reasons.add("ca #" + shiftId + " không có trong lịch được xếp trong khoảng ngày đã chọn");
+            } else {
+                shifts.add(shift);
             }
-            shiftRepository.findById(shiftId).ifPresent(shifts::add);
         }
         return shifts;
     }
 
-    private PtLeaveRequest requirePendingOfGym(String gymUsername, Long requestId) {
-        PtLeaveRequest leave = leaveRepository
+    private PtLeaveRequest requireOfGym(String gymUsername, Long requestId) {
+        return leaveRepository
                 .findByIdAndGymProfile_User_Username(requestId, gymUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Leave request", requestId));
+    }
+
+    private void lockPt(Long ptId) {
+        ptProfileRepository.lockById(ptId)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
+    }
+
+    private void lockPending(PtLeaveRequest leave) {
+        entityManager.refresh(leave, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if (leave.getStatus() != LeaveStatus.PENDING) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Đơn không còn ở trạng thái chờ duyệt (hiện: " + leave.getStatus() + ")");
         }
-        return leave;
     }
 
     private PtProfile requirePt(String username) {

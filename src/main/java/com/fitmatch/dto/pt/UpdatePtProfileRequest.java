@@ -19,6 +19,7 @@ import lombok.Setter;
 public class UpdatePtProfileRequest {
 
     @Size(max = 120)
+    @jakarta.validation.constraints.Pattern(regexp = "(?s).*[^\\p{Z}\\s].*")
     private String displayName;
 
     @Size(max = 2000)

@@ -1,6 +1,7 @@
 package com.fitmatch.controller;
 
 import com.fitmatch.common.enums.ReportStatus;
+import com.fitmatch.common.enums.ReviewStatus;
 import com.fitmatch.common.response.ApiResponse;
 import com.fitmatch.common.response.PageResponse;
 import com.fitmatch.dto.payment.DecisionNoteRequest;
@@ -37,6 +38,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminReviewModerationController {
 
     private final ReviewService reviewService;
+
+    @Operation(summary = "Danh sách đánh giá để kiểm duyệt")
+    @GetMapping
+    public ResponseEntity<ApiResponse<PageResponse<ReviewResponse>>> reviews(
+            @RequestParam(required = false) ReviewStatus status,
+            @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(reviewService.reviewsForModeration(status, pageable)));
+    }
 
     @Operation(
             summary = "UC-071 — Danh sách báo cáo review",

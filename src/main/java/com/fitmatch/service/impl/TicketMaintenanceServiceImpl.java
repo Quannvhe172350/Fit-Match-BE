@@ -50,23 +50,43 @@ public class TicketMaintenanceServiceImpl implements TicketMaintenanceService {
     private final SettlementService settlementService;
     private final SessionPtCancellationService sessionPtCancellationService;
     private final NotificationDispatcher notificationDispatcher;
+    private final com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
+    private final com.fitmatch.service.SessionPtAddonService addonService;
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public int completeElapsedSessions() {
         List<TrainingSession> elapsed = sessionRepository
-                .findByStatusAndSessionDateBefore(SessionStatus.SCHEDULED, LocalDate.now());
+                .findByStatusAndSessionDateBefore(SessionStatus.SCHEDULED, LocalDate.now(com.fitmatch.service.support.SessionSchedulingValidator.SCHEDULING_ZONE));
         if (elapsed.isEmpty()) {
             return 0;
         }
         // Gom vé lại: một vé gói 10 ngày sẽ có nhiều buổi cùng hoàn tất trong một
         // lượt chạy, không được kiểm tra USED_UP mười lần.
         Set<Ticket> touched = new LinkedHashSet<>();
+        int completed = 0;
         for (TrainingSession session : elapsed) {
-            // Buổi tiêu theo NGÀY, không theo điểm danh (câu 9) — khách vắng mặt
-            // hay có mặt đều DONE, và không còn NO_SHOW nào để phân biệt.
+            if (session.getTicket() != null) addonService.lockForMutation(session);
+            if (session.getStatus() != SessionStatus.SCHEDULED
+                    || cannotSettle(session.getTicket()) || groupCannotSettle(session.getGroupClass())) {
+                continue;
+            }
+            completed++;
+            boolean recordedAttendance = session.getPtProfile() != null && session.getAttendanceStatus()
+                    == com.fitmatch.common.enums.AttendanceStatus.UNRECORDED;
+            if (recordedAttendance) {
+                session.setAttendanceStatus(session.getCheckedInAt() == null
+                        ? com.fitmatch.common.enums.AttendanceStatus.ABSENT
+                        : com.fitmatch.common.enums.AttendanceStatus.PRESENT);
+                session.setAttendanceRecordedAt(java.time.LocalDateTime.now());
+                session.setAttendanceRecordedBy("system");
+                session.setAttendanceReason("Attendance recorded when the training day ended");
+            }
             sessionLifecycle.transition(session, SessionStatus.DONE, "Ngày tập đã trôi qua");
             sessionRepository.save(session);
+            if (recordedAttendance) {
+                notificationDispatcher.sessionAttendanceRecorded(session, false);
+            }
             // Câu 36: buổi xong là mốc mở đánh giá HLV. Mời ngay tại đây, cùng lúc
             // với lần chuyển trạng thái — không có chỗ nào khác biết buổi vừa xong.
             notificationDispatcher.sessionDoneReviewPt(session);
@@ -75,8 +95,8 @@ public class TicketMaintenanceServiceImpl implements TicketMaintenanceService {
         for (Ticket ticket : touched) {
             markUsedUpIfComplete(ticket);
         }
-        log.info("Completed {} elapsed session(s) across {} ticket(s)", elapsed.size(), touched.size());
-        return elapsed.size();
+        log.info("Completed {} elapsed session(s) across {} ticket(s)", completed, touched.size());
+        return completed;
     }
 
     /**
@@ -85,7 +105,7 @@ public class TicketMaintenanceServiceImpl implements TicketMaintenanceService {
      * tiền chưa được giải ngân.
      */
     private void markUsedUpIfComplete(Ticket ticket) {
-        if (ticket.getStatus() != TicketStatus.ACTIVE) {
+        if (ticket.getStatus() != TicketStatus.ACTIVE || cannotSettle(ticket)) {
             return;
         }
         List<TrainingSession> sessions = sessionRepository
@@ -115,6 +135,15 @@ public class TicketMaintenanceServiceImpl implements TicketMaintenanceService {
         List<Ticket> overdue = ticketRepository
                 .findByStatusAndExpiresAtBefore(TicketStatus.ACTIVE, LocalDateTime.now());
         for (Ticket ticket : overdue) {
+            addonService.lockTicketForMutation(ticket);
+            if (ticket.getStatus() != TicketStatus.ACTIVE || cannotSettle(ticket) || groupCannotSettle(ticket.getGroupClass())
+                    || ticket.getExpiresAt() == null || !ticket.getExpiresAt().isBefore(LocalDateTime.now())) {
+                continue;
+            }
+            if (cancellationRepository.existsByTrainingSession_Ticket_IdAndStatus(
+                    ticket.getId(), com.fitmatch.common.enums.PtCancellationStatus.CREDIT_RESTORED)) {
+                continue;
+            }
             ticketLifecycle.transition(ticket, TicketStatus.EXPIRED, "Quá hạn sử dụng vé");
             // Câu 32: tiền tự về gym. settleTicketAfterFulfillment idempotent theo
             // settlementStatus nên chạy job hai lần không giải ngân hai lần.
@@ -126,6 +155,16 @@ public class TicketMaintenanceServiceImpl implements TicketMaintenanceService {
             log.info("Expired {} ticket(s)", overdue.size());
         }
         return overdue.size();
+    }
+
+    private boolean cannotSettle(Ticket ticket) {
+        return ticket != null && (ticket.getSettlementStatus() == com.fitmatch.common.enums.SettlementStatus.REFUND_PENDING
+                || ticket.getSettlementStatus() == com.fitmatch.common.enums.SettlementStatus.DISPUTED);
+    }
+
+    private boolean groupCannotSettle(com.fitmatch.entity.GroupClass group) {
+        return group != null && (group.getStartCheckedAt() == null
+                || group.getState() == com.fitmatch.entity.GroupClass.State.CANCELLED);
     }
 
     @Override

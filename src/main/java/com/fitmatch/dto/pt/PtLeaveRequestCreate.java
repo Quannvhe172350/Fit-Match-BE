@@ -41,15 +41,15 @@ public class PtLeaveRequestCreate {
     private LocalDate toDate;
 
     /** Chỉ dùng khi scope = SHIFT. Nghỉ ca sáng nhưng vẫn dạy ca chiều là hợp lệ. */
-    private List<Long> shiftIds;
+    private List<@NotNull @jakarta.validation.constraints.Positive Long> shiftIds;
 
     /** Chỉ dùng khi scope = TIME_RANGE. */
     private LocalTime startTime;
 
     private LocalTime endTime;
 
-    @NotBlank(message = "reason is required")
-    @Size(min = 10, max = 1000, message = "reason must be 10..1000 characters")
+    @NotBlank(message = "Vui lòng nhập lý do")
+    @Size(max = 1000, message = "Lý do tối đa 1000 ký tự")
     private String reason;
 
     /** URL trả về từ POST /api/files/upload. Tuỳ chọn — giấy nghỉ ốm, đơn thuốc... */

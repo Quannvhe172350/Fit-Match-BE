@@ -1,6 +1,7 @@
 package com.fitmatch.service.impl;
 
 import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.common.enums.SessionStatus;
 import com.fitmatch.dto.pt.PtAssignmentRequest;
 import com.fitmatch.dto.pt.PtAssignmentResponse;
 import com.fitmatch.entity.GymBranch;
@@ -8,17 +9,21 @@ import com.fitmatch.entity.PtAssignment;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.exception.ResourceNotFoundException;
-import com.fitmatch.repository.TrainingSessionRepository;
+import com.fitmatch.repository.GroupClassRepository;
 import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.PtAssignmentRepository;
 import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.repository.PtShiftAssignmentRepository;
+import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.PtAssignmentService;
+import com.fitmatch.service.support.SessionSchedulingValidator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.List;
 
 @Slf4j
@@ -31,12 +36,14 @@ public class PtAssignmentServiceImpl implements PtAssignmentService {
     private final GymBranchRepository gymBranchRepository;
     private final TrainingSessionRepository trainingSessionRepository;
     private final PtShiftAssignmentRepository ptShiftAssignmentRepository;
+    private final GroupClassRepository groupClassRepository;
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PtAssignmentResponse assign(String gymUsername, Long ptId, PtAssignmentRequest request) {
         PtProfile pt = requireOwnedPt(gymUsername, ptId);
 
+        lockPt(ptId);
         PtAssignment.PtAssignmentBuilder builder = PtAssignment.builder().ptProfile(pt).active(true);
 
         // Câu 24: đích duy nhất là chi nhánh. Dịch vụ/gói tập không còn tồn tại,
@@ -66,43 +73,16 @@ public class PtAssignmentServiceImpl implements PtAssignmentService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void remove(String gymUsername, Long ptId, Long assignmentId) {
         requireOwnedPt(gymUsername, ptId);
+        lockPt(ptId);
         PtAssignment assignment = ptAssignmentRepository
-                .findByIdAndPtProfile_GymProfile_User_Username(assignmentId, gymUsername)
+                .findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(assignmentId, ptId, gymUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("PT assignment", assignmentId));
-        // PT phải luôn thuộc ít nhất một chi nhánh (UC-022): gỡ nốt chi nhánh cuối
-        // thì PT không còn nơi làm việc — không hiện ở marketplace và mọi lượt chọn PT
-        // đều bị PtSlotValidator từ chối, nhưng PT vẫn ACTIVE nên gym
-        // không biết. Muốn PT ngừng làm thì tắt PT (UC-021), không phải gỡ hết.
-        if (assignment.getGymBranch() != null
-                && ptAssignmentRepository.countByPtProfile_Id(ptId) <= 1) {
-            throw new BusinessException(ErrorCode.INVALID_STATE,
-                    "Cannot remove the last branch of this PT. Assign another branch first, "
-                            + "or deactivate the PT instead.");
-        }
-        // P1-16: không gỡ phân công khi PT còn buổi tập tương lai — nếu
-        // không buổi tập sẽ trỏ tới PT không còn được gán (bỏ rơi khách). Gym phải
-        // để khách đổi PT trước (đồng nhất với chặn ở deactivate PT).
-        long future = trainingSessionRepository
-                .countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(
-                        ptId, com.fitmatch.common.enums.SessionStatus.SCHEDULED, java.time.LocalDate.now());
-        if (future > 0) {
-            throw new BusinessException(ErrorCode.INVALID_STATE,
-                    "Không thể gỡ phân công: PT còn " + future + " buổi tập đã đặt. "
-                            + "Hãy để khách đổi PT trước.");
-        }
-        // Edge case §7.3 (V85): gỡ chi nhánh khi PT còn CA tương lai ở đó sẽ để
-        // lại lịch ma — ca vẫn hiện trên lưới phân ca nhưng PtSlotValidator từ
-        // chối mọi lượt đặt vì điều kiện "PT phụ trách chi nhánh" đã hỏng.
-        long futureShifts = ptShiftAssignmentRepository
-                .countByPtProfile_IdAndActiveTrueAndWorkDateGreaterThanEqual(
-                        ptId, java.time.LocalDate.now());
-        if (futureShifts > 0) {
-            throw new BusinessException(ErrorCode.INVALID_STATE,
-                    "Không thể gỡ phân công: PT còn " + futureShifts
-                            + " ngày đã được xếp ca. Hãy gỡ ca của PT ở chi nhánh này trước.");
+        GymBranch branch = assignment.getGymBranch();
+        if (branch != null) {
+            assertBranchRemovable(ptId, branch);
         }
         ptAssignmentRepository.delete(assignment);
         log.info("Gym {} removed assignment {} of PT {}", gymUsername, assignmentId, ptId);
@@ -114,6 +94,40 @@ public class PtAssignmentServiceImpl implements PtAssignmentService {
         requireOwnedPt(gymUsername, ptId);
         return ptAssignmentRepository.findByPtProfile_Id(ptId).stream()
                 .map(PtAssignmentResponse::of).toList();
+    }
+
+    private void assertBranchRemovable(Long ptId, GymBranch branch) {
+        if (ptAssignmentRepository.countByPtProfile_Id(ptId) <= 1) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Cannot remove the last branch of this PT. Assign another branch first, "
+                            + "or deactivate the PT instead.");
+        }
+        var now = java.time.LocalDateTime.now(SessionSchedulingValidator.SCHEDULING_ZONE);
+        LocalDate today = now.toLocalDate();
+        Long branchId = branch.getId();
+        long future = trainingSessionRepository
+                .countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                        ptId, branchId, SessionStatus.SCHEDULED, today);
+        if (future > 0) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Không thể gỡ phân công: PT còn " + future + " buổi tập đã đặt tại " + branch.getName() + ".");
+        }
+        if (groupClassRepository.hasUnfinishedClasses(ptId, branchId, today, now.toLocalTime())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Không thể gỡ phân công: PT còn lớp nhóm tại " + branch.getName() + ".");
+        }
+        long futureShifts = ptShiftAssignmentRepository
+                .countUnfinishedByPtAndBranch(ptId, branchId, today, now.toLocalTime());
+        if (futureShifts > 0) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Không thể gỡ phân công: PT còn " + futureShifts
+                            + " ca tại " + branch.getName() + ". Hãy gỡ các ca của PT tại chi nhánh này trước.");
+        }
+    }
+
+    private void lockPt(Long ptId) {
+        ptProfileRepository.lockById(ptId)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", ptId));
     }
 
     private PtProfile requireOwnedPt(String gymUsername, Long ptId) {

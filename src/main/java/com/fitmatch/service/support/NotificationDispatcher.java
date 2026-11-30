@@ -3,6 +3,7 @@ package com.fitmatch.service.support;
 import com.fitmatch.common.enums.NotificationCategory;
 import com.fitmatch.entity.Dispute;
 import com.fitmatch.entity.GymProfile;
+import com.fitmatch.entity.PtCertification;
 import com.fitmatch.entity.PtLeaveRequest;
 import com.fitmatch.entity.Review;
 import com.fitmatch.entity.Ticket;
@@ -62,6 +63,24 @@ public class NotificationDispatcher {
 
     private static String s(Object v) {
         return v == null ? "" : String.valueOf(v);
+    }
+
+    public void ptCertificationSubmitted(PtCertification certificate) {
+        var trainer = certificate.getPtProfile();
+        String name = trainer.getDisplayName();
+        dispatch("PT_CERTIFICATION_SUBMITTED", trainer.getGymProfile().getUser(), NotificationCategory.WORKFORCE,
+                "Chứng chỉ PT chờ duyệt",
+                name + " đã gửi chứng chỉ “" + certificate.getName() + "”.",
+                "/gym/pts#pending-certifications",
+                Map.of("ptName", s(name), "certificationName", s(certificate.getName())));
+    }
+
+    public void ptCertificationDecided(PtCertification certificate, boolean approved) {
+        dispatch("PT_CERTIFICATION_DECIDED", certificate.getPtProfile().getUser(), NotificationCategory.WORKFORCE,
+                approved ? "Chứng chỉ đã được duyệt" : "Chứng chỉ bị từ chối",
+                "Phòng gym đã " + (approved ? "duyệt" : "từ chối") + " chứng chỉ “" + certificate.getName() + "”.",
+                "/trainer",
+                Map.of("certificationName", s(certificate.getName()), "approved", s(approved)));
     }
 
     /**
@@ -224,6 +243,15 @@ public class NotificationDispatcher {
                 Map.of("sessionId", s(session.getId()), "date", date(session.getSessionDate())));
     }
 
+    public void sessionPtReleased(Long sessionId, User formerTrainer, java.time.LocalDate oldDate,
+                                  java.time.LocalTime oldStart) {
+        dispatch("SESSION_PT_RELEASED", formerTrainer, NotificationCategory.BOOKING,
+                "Buổi tập đã chuyển sang PT khác",
+                "Bạn không còn phụ trách buổi tập ngày " + date(oldDate) + " lúc " + time(oldStart) + ".",
+                "/trainer/sessions",
+                Map.of("sessionId", s(sessionId), "date", date(oldDate), "time", time(oldStart)));
+    }
+
     /**
      * Câu 31/33: gym xác nhận PT có đến kèm ảnh — khách thấy bằng chứng.
      *
@@ -239,6 +267,42 @@ public class NotificationDispatcher {
                 "Buổi " + date(session.getSessionDate()) + " đã được phòng gym xác nhận kèm ảnh.",
                 "/schedule",
                 Map.of("sessionId", s(session.getId()), "date", date(session.getSessionDate())));
+    }
+
+    public void sessionAttendanceRecorded(TrainingSession session, boolean forTrainer) {
+        var status = forTrainer ? session.getPtAttendanceStatus() : session.getAttendanceStatus();
+        String participant = forTrainer ? "Huấn luyện viên" : "Học viên";
+        String result = status == com.fitmatch.common.enums.AttendanceStatus.PRESENT ? "Có mặt" : "Vắng mặt";
+        String body = participant + ": " + result + " trong buổi tập ngày " + date(session.getSessionDate()) + ".";
+        Map<String, String> vars = Map.of("sessionId", s(session.getId()), "date", date(session.getSessionDate()),
+                "participant", participant, "status", result);
+        dispatch("SESSION_ATTENDANCE_RECORDED", session.getTicket().getCustomer(), NotificationCategory.BOOKING,
+                "Kết quả điểm danh buổi tập", body, customerSessionLink(session), vars);
+        if (session.getPtProfile() != null) {
+            dispatch("SESSION_ATTENDANCE_RECORDED", session.getPtProfile().getUser(), NotificationCategory.BOOKING,
+                    "Kết quả điểm danh buổi tập", body, "/trainer/sessions", vars);
+        }
+    }
+
+    public void sessionCancelledByGym(TrainingSession session) {
+        dispatch("SESSION_CANCELLED_BY_GYM", session.getTicket().getCustomer(), NotificationCategory.BOOKING,
+                "Phòng gym đã hủy lịch tập",
+                "Buổi ngày " + date(session.getSessionDate()) + " đã được hủy. Bạn có thể mở buổi tập để đặt bù.",
+                customerSessionLink(session), Map.of("reason", session.getStatusReason()));
+    }
+
+    public void groupClassCancelled(TrainingSession session, String reason) {
+        String className = session.getGroupClass().getClassName();
+        dispatch("GROUP_CLASS_CANCELLED", session.getTicket().getCustomer(), NotificationCategory.BOOKING,
+                "Lớp nhóm đã hủy",
+                "Lớp “" + className + "” ngày " + date(session.getSessionDate()) + " sẽ không mở. "
+                        + reason + ". Khoản đã thanh toán cho suất này được hoàn vào ví FitMatch.",
+                customerSessionLink(session),
+                Map.of("className", className, "date", date(session.getSessionDate()), "reason", reason));
+    }
+
+    private static String customerSessionLink(TrainingSession session) {
+        return "/schedule?date=" + session.getSessionDate() + "&sessionId=" + session.getId();
     }
 
     /**
@@ -265,7 +329,7 @@ public class NotificationDispatcher {
                 "Buổi ngày " + date(session.getSessionDate()) + " với HLV " + ptName
                         + " đã hoàn thành. Chấm điểm buổi tập này để HLV và người tập sau đều "
                         + "biết mình đang chọn ai.",
-                "/profile/reviews",
+                customerSessionLink(session),
                 Map.of("ptName", s(ptName), "date", date(session.getSessionDate())));
     }
 
@@ -367,6 +431,12 @@ public class NotificationDispatcher {
         }
     }
 
+    public void disputeGymEvidenceRequested(Dispute d) {
+        dispatch("DISPUTE_GYM_EVIDENCE_REQUESTED", gymUser(d.getTicket()), NotificationCategory.DISPUTE,
+                "Yêu cầu gửi bằng chứng", "Quản trị viên yêu cầu Gym phản hồi tranh chấp #" + d.getId() + ".",
+                "/gym/disputes", Map.of("disputeId", s(d.getId())));
+    }
+
     public void disputeResolved(Dispute d) {
         Map<String, String> vars = Map.of(
                 "disputeId", s(d.getId()), "resolution", s(d.getResolution()));
@@ -452,6 +522,32 @@ public class NotificationDispatcher {
      * nêu đủ hai lựa chọn và số tiền, nếu không khách sẽ không hiểu vì sao buổi
      * vẫn còn trên lịch mà không có tên huấn luyện viên.
      */
+    public void sessionPtCreditRestored(com.fitmatch.entity.SessionPtCancellation cancellation) {
+        TrainingSession session = cancellation.getTrainingSession();
+        Ticket ticket = session.getTicket();
+        String oldDate = date(cancellation.getFormerSessionDate());
+        String oldTime = time(cancellation.getFormerSlotStart());
+        String ptName = cancellation.getFormerPtProfile().getDisplayName();
+        String body = "HLV " + ptName + " đã hủy ca " + oldTime + " ngày " + oldDate + ". ";
+        dispatch("SESSION_PT_CREDIT_RESTORED", ticket.getCustomer(), NotificationCategory.BOOKING,
+                "Đã trả lại lượt PT",
+                body + "Lượt PT đã được trả vào vé. Mở lịch để xem và chọn ca tập thay thế.",
+                "/schedule", Map.of("ptName", s(ptName), "date", oldDate, "slotStart", oldTime));
+        dispatch("SESSION_PT_CANCELLED_GYM", gymUser(ticket), NotificationCategory.BOOKING,
+                "HLV đã hủy lịch", body + "Lượt PT đã được trả lại cho khách.",
+                "/gym/calendar", Map.of("ptName", s(ptName), "date", oldDate, "slotStart", oldTime));
+    }
+
+    public void ptExtensionDecided(com.fitmatch.entity.SessionPtCancellation cancellation) {
+        Ticket ticket = cancellation.getTrainingSession().getTicket();
+        String body = "APPROVED".equals(cancellation.getExtensionStatus())
+                ? "Vé đã được gia hạn " + cancellation.getExtensionDays() + " ngày để đặt bù lượt PT."
+                : "Yêu cầu gia hạn vé đã được xem xét.";
+        dispatch("PT_EXTENSION_DECIDED", ticket.getCustomer(), NotificationCategory.BOOKING,
+                "Kết quả yêu cầu gia hạn", body + " " + cancellation.getExtensionDecision(),
+                "/schedule", Map.of());
+    }
+
     public void sessionPtCancelled(TrainingSession session, String ptName,
                                    java.time.LocalTime slotStart, BigDecimal refundAmount) {
         Ticket ticket = session.getTicket();

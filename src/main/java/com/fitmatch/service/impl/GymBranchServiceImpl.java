@@ -14,6 +14,7 @@ import com.fitmatch.service.support.GymProfileResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -26,6 +27,7 @@ public class GymBranchServiceImpl implements GymBranchService {
     private final GymBranchRepository branchRepository;
     private final GymProfileResolver gymProfileResolver;
     private final TrainingSessionRepository trainingSessionRepository;
+    private final com.fitmatch.repository.GroupClassRepository groupClassRepository;
     private final com.fitmatch.repository.OperatingHourRepository operatingHourRepository;
     private final com.fitmatch.service.support.AddressGeocoder addressGeocoder;
 
@@ -131,22 +133,38 @@ public class GymBranchServiceImpl implements GymBranchService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deactivate(String username, Long id) {
-        GymBranch branch = requireOwned(username, id);
+        requireOwned(username, id);
+        GymBranch branch = branchRepository.lockById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Branch", id));
         // P1-17: không cho tắt chi nhánh khi còn buổi tập đã đặt trong tương lai —
         // tránh bỏ rơi khách đã mua vé (khách phải được dời lịch trước).
+        var now = java.time.LocalDateTime.now(com.fitmatch.service.support.SessionSchedulingValidator.SCHEDULING_ZONE);
         long future = trainingSessionRepository
-                .countByGymBranch_IdAndStatusAndSessionDateGreaterThanEqual(
-                        id, com.fitmatch.common.enums.SessionStatus.SCHEDULED, java.time.LocalDate.now());
+                .countByGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                        id, com.fitmatch.common.enums.SessionStatus.SCHEDULED, now.toLocalDate());
         if (future > 0) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Không thể tắt chi nhánh: còn " + future
                             + " buổi tập đã đặt. Hãy để khách dời lịch trước.");
         }
+        if (groupClassRepository.hasUnfinishedClasses(null, id, now.toLocalDate(), now.toLocalTime())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE,
+                    "Không thể tắt chi nhánh khi còn lớp nhóm. Hãy xử lý lớp trước.");
+        }
         branch.setActive(false);
         branchRepository.save(branch);
         log.info("Gym {} deactivated branch {}", username, id);
+    }
+
+    @Override
+    @Transactional
+    public BranchResponse reactivate(String username, Long id) {
+        gymProfileResolver.requireApprovedGym(username);
+        GymBranch branch = requireOwned(username, id);
+        branch.setActive(true);
+        return BranchResponse.of(branchRepository.save(branch));
     }
 
     @Override
