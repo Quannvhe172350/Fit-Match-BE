@@ -45,12 +45,40 @@ class VietnamPhoneValidatorTest {
     }
 
     /**
-     * Null/rỗng để {@code @NotBlank} lo — validator này báo thêm thì một ô để
-     * trống nhận hai thông báo lỗi cùng lúc.
+     * Bỏ qua trường không gửi; từ chối số điện thoại rỗng được gửi rõ ràng.
      */
     @Test
-    void ignores_nullAndBlank() {
+    void nullIsOptionalButBlankIsRejected() {
         assertThat(validator.isValid(null, null)).isTrue();
-        assertThat(validator.isValid("   ", null)).isTrue();
+        assertThat(validator.isValid("   ", null)).isFalse();
+        assertThat(validator.isValid("", null)).isFalse();
+    }
+
+    @Test
+    void allowEmpty_acceptsEmptyAndValidPhone() throws NoSuchFieldException {
+        VietnamPhoneValidator optionalValidator = allowEmptyValidator();
+
+        assertThat(optionalValidator.isValid(null, null)).isTrue();
+        assertThat(optionalValidator.isValid("", null)).isTrue();
+        assertThat(optionalValidator.isValid("0901234567", null)).isTrue();
+    }
+
+    @Test
+    void allowEmpty_rejectsWhitespaceAndInvalidPhone() throws NoSuchFieldException {
+        VietnamPhoneValidator optionalValidator = allowEmptyValidator();
+
+        assertThat(optionalValidator.isValid("   ", null)).isFalse();
+        assertThat(optionalValidator.isValid("0123456789", null)).isFalse();
+        assertThat(optionalValidator.isValid("khong-phai-so", null)).isFalse();
+    }
+
+    private static VietnamPhoneValidator allowEmptyValidator() throws NoSuchFieldException {
+        class Holder {
+            @VietnamPhone(allowEmpty = true)
+            private String phone;
+        }
+        VietnamPhoneValidator v = new VietnamPhoneValidator();
+        v.initialize(Holder.class.getDeclaredField("phone").getAnnotation(VietnamPhone.class));
+        return v;
     }
 }

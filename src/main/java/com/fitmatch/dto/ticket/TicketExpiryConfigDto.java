@@ -23,12 +23,12 @@ public class TicketExpiryConfigDto {
 
     @NotNull(message = "dayTicketExpiryDays is required")
     @Positive(message = "dayTicketExpiryDays must be positive")
-    @Max(value = 3650, message = "dayTicketExpiryDays is unreasonably large")
+    @Max(value = PlatformTicketConfig.MAX_EXPIRY_DAYS, message = "dayTicketExpiryDays is unreasonably large")
     private Integer dayTicketExpiryDays;
 
     @NotNull(message = "packageTicketExpiryDays is required")
     @Positive(message = "packageTicketExpiryDays must be positive")
-    @Max(value = 3650, message = "packageTicketExpiryDays is unreasonably large")
+    @Max(value = PlatformTicketConfig.MAX_EXPIRY_DAYS, message = "packageTicketExpiryDays is unreasonably large")
     private Integer packageTicketExpiryDays;
 
     public static TicketExpiryConfigDto of(PlatformTicketConfig c) {

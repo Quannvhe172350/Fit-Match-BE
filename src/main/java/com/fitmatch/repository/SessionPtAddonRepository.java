@@ -17,6 +17,14 @@ public interface SessionPtAddonRepository extends JpaRepository<SessionPtAddon, 
             Collection<Long> ptIds, LocalDate from, LocalDate to, PtAddonStatus status, LocalDateTime now);
     List<SessionPtAddon> findByPtProfile_IdAndSessionDateAndStatusAndHoldExpiresAtAfter(
             Long ptId, LocalDate date, PtAddonStatus status, LocalDateTime now);
+    @Query("""
+            select addon from SessionPtAddon addon
+            where addon.session.gymBranch.id = :branchId and addon.sessionDate = :date
+              and addon.status = com.fitmatch.common.enums.PtAddonStatus.PENDING_PAYMENT
+              and addon.holdExpiresAt > :now and (addon.extraHours > 0 or addon.extraBlocks > 0)
+            """)
+    List<SessionPtAddon> findActiveExtensionHolds(@Param("branchId") Long branchId,
+            @Param("date") LocalDate date, @Param("now") LocalDateTime now);
     @Query("select coalesce(sum(a.amount - a.refundedAmount), 0) from SessionPtAddon a "
             + "where a.session.ticket.id = :ticketId and a.status in "
             + "(com.fitmatch.common.enums.PtAddonStatus.APPLIED, com.fitmatch.common.enums.PtAddonStatus.REFUNDED)")

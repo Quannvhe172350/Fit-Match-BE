@@ -15,6 +15,8 @@ import org.springframework.data.domain.Pageable;
  * {@code PartialRefundCalculator} quyết chứ không do admin gõ tay.
  */
 public interface TicketRefundService {
+    void refundCancelledGroupSeat(com.fitmatch.entity.Ticket ticket, String reason);
+
 
     /** Khách mở yêu cầu hoàn cho một vé đang dùng được. */
     RefundResponse requestByCustomer(String customerUsername, Long ticketId, String reason);

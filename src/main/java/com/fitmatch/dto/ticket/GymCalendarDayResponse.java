@@ -9,7 +9,9 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -48,7 +50,21 @@ public class GymCalendarDayResponse {
         private LocalTime slotStart;
         private LocalTime slotEnd;
         private boolean checkedIn;
+        private LocalDateTime checkedInAt;
+        private LocalDateTime checkedOutAt;
+        private String checkedOutBy;
         private boolean ptConfirmed;
+        private boolean ptConfirmationAvailable;
+        private com.fitmatch.common.enums.AttendanceStatus ptAttendanceStatus;
+        private LocalDateTime gymAcknowledgedAt;
+        private LocalDate sessionDate;
+        private Integer minutesPerDay;
+        private com.fitmatch.common.enums.SessionStatus status;
+        private String gymCancellationReason;
+        private com.fitmatch.common.enums.AttendanceStatus attendanceStatus;
+        private String attendanceReason;
+        private String customerNote;
+        private String ptNote;
 
         public static Entry of(TrainingSession s) {
             return Entry.builder()
@@ -63,7 +79,22 @@ public class GymCalendarDayResponse {
                     .slotStart(s.getPtSlotStart())
                     .slotEnd(s.getPtSlotEnd())
                     .checkedIn(s.getCheckedInAt() != null)
+                    .checkedInAt(s.getCheckedInAt())
+                    .checkedOutAt(s.getCheckedOutAt())
+                    .checkedOutBy(s.getCheckedOutBy())
                     .ptConfirmed(s.getPtConfirmedAt() != null)
+                    .ptConfirmationAvailable(s.canConfirmPtAttendance(LocalDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh"))))
+                    .ptAttendanceStatus(s.getPtAttendanceStatus())
+                    .gymAcknowledgedAt(s.getGymAcknowledgedAt())
+                    .sessionDate(s.getSessionDate())
+                    .minutesPerDay(s.requiredPtMinutes())
+                    .status(s.getStatus())
+                    .gymCancellationReason(s.getStatus() == com.fitmatch.common.enums.SessionStatus.CANCELLED_BY_GYM
+                            ? s.getStatusReason() : null)
+                    .attendanceStatus(s.getAttendanceStatus())
+                    .attendanceReason(s.getAttendanceReason())
+                    .customerNote(s.getCustomerNote())
+                    .ptNote(s.getPtNote())
                     .build();
         }
     }

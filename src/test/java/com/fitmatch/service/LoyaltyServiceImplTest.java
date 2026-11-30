@@ -43,6 +43,7 @@ class LoyaltyServiceImplTest {
     @Mock private LoyaltyAccountRepository accountRepository;
     @Mock private LoyaltyTransactionRepository transactionRepository;
     @Mock private UserRepository userRepository;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private LoyaltyServiceImpl service;
 
     private LoyaltyAccount account;
@@ -72,6 +73,15 @@ class LoyaltyServiceImplTest {
         assertThat(service.availablePoints(USERNAME)).isEqualTo(100);
     }
 
+    @Test
+    void availablePoints_returnsZeroWithoutCreatingAnAccount() {
+        when(accountRepository.findByUser_Username(USERNAME)).thenReturn(Optional.empty());
+        when(userRepository.existsByUsername(USERNAME)).thenReturn(true);
+
+        assertThat(service.availablePoints(USERNAME)).isZero();
+        verify(accountRepository, never()).save(any());
+    }
+
     /** 10.000đ chi tiêu = 1 điểm. */
     @Test
     void earnFromTicket_creditsOnePointPer10k() {
@@ -84,6 +94,25 @@ class LoyaltyServiceImplTest {
         // V73: bút toán neo vào vé, không còn cột booking_id.
         assertThat(captor.getValue().getTicketId()).isEqualTo(10L);
         assertThat(account.getPointsBalance()).isEqualTo(125);
+    }
+
+    @Test
+    void refund_reversesOnlyUnusedAwardsOnceEvenIfAlreadySpent() {
+        account.setPointsBalance(2);
+        Ticket ticket = ticket(BigDecimal.valueOf(100_000), null);
+        var earned = LoyaltyTransaction.builder().points(10).build();
+        var reversal = LoyaltyTransaction.builder().points(-6).build();
+        when(transactionRepository.findByTicketIdAndType(10L, LoyaltyTxnType.EARN))
+                .thenReturn(java.util.List.of(earned), java.util.List.of(earned, reversal));
+
+        service.reconcileEarnedPoints(ticket, BigDecimal.valueOf(40_000));
+        service.reconcileEarnedPoints(ticket, BigDecimal.valueOf(40_000));
+
+        assertThat(account.getPointsBalance()).isEqualTo(-4);
+        assertThat(service.availablePoints(USERNAME)).isZero();
+        ArgumentCaptor<LoyaltyTransaction> captor = ArgumentCaptor.forClass(LoyaltyTransaction.class);
+        verify(transactionRepository).save(captor.capture());
+        assertThat(captor.getValue().getPoints()).isEqualTo(-6);
     }
 
     /** Vé được điểm/voucher phủ hết (payable = 0) thì không tích thêm điểm. */
@@ -139,6 +168,15 @@ class LoyaltyServiceImplTest {
         assertThat(captor.getValue().getType()).isEqualTo(LoyaltyTxnType.REFUND);
         assertThat(captor.getValue().getPoints()).isEqualTo(30);
         assertThat(account.getPointsBalance()).isEqualTo(130);
+    }
+
+    @Test
+    void partialTicketRefundReturnsOnlyPointsForUnusedDays() {
+        var ticket = ticket(BigDecimal.valueOf(700_000), 10);
+        ticket.setDayCount(3);
+        service.refundUnusedTicketPoints(ticket, 1);
+
+        assertThat(account.getPointsBalance()).isEqualTo(106);
     }
 
     @Test

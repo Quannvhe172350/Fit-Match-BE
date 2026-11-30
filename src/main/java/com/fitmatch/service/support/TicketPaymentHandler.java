@@ -30,6 +30,7 @@ import java.time.LocalDateTime;
 public class TicketPaymentHandler {
 
     private final WalletService walletService;
+    private final com.fitmatch.service.GroupClassService groupClasses;
     private final TicketLifecycle ticketLifecycle;
     private final SettlementService settlementService;
     private final LoyaltyService loyaltyService;
@@ -42,6 +43,12 @@ public class TicketPaymentHandler {
         settlementService.markTicketHeld(ticket);
         activate(ticket, "Payment confirmed (" + source + ") - funds held");
         log.info("Ticket {} payment confirmed via {} (held {})", ticket.getId(), source, paidAmount);
+    }
+
+    @Transactional
+    public void onWalletPaymentConfirmed(Ticket ticket) {
+        settlementService.markTicketHeld(ticket);
+        activate(ticket, "Customer wallet payment confirmed - funds held");
     }
 
     /**
@@ -58,6 +65,9 @@ public class TicketPaymentHandler {
 
     private void activate(Ticket ticket, String reason) {
         ticketLifecycle.transition(ticket, TicketStatus.ACTIVE, reason);
+        if (ticket.getGroupClass() != null) {
+            groupClasses.confirmSeat(ticket);
+        }
         ticket.setPurchasedAt(LocalDateTime.now());
         loyaltyService.earnFromTicket(ticket);
         notificationDispatcher.ticketPaid(ticket);

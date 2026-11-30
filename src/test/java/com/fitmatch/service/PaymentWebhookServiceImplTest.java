@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -54,6 +55,7 @@ class PaymentWebhookServiceImplTest {
 
     @Mock private PaymentTransactionRepository paymentTransactionRepository;
     @Mock private PaymentOrderRepository paymentOrderRepository;
+    @Mock private GroupClassService groupClasses;
     @Mock private WithdrawalRequestRepository withdrawalRequestRepository;
     @Mock private TicketPaymentHandler ticketPaymentHandler;
     @Mock private WithdrawalService withdrawalService;
@@ -61,6 +63,8 @@ class PaymentWebhookServiceImplTest {
     // Thiếu mock này thì paymentFailed(...) ném NPE, bị per-item try/catch nuốt —
     // các case thiếu tiền/hết hạn trước đây "pass" mà không thực sự chạy hết luồng.
     @Mock private NotificationDispatcher notificationDispatcher;
+    @Mock private SessionPtAddonService addonService;
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @InjectMocks private PaymentWebhookServiceImpl service;
 
     @Captor private ArgumentCaptor<PaymentTransaction> txnCaptor;
@@ -88,6 +92,23 @@ class PaymentWebhookServiceImplTest {
                         .ticketType(com.fitmatch.entity.TicketType.builder().id(33L).name("Gói").build())
                         .build())
                 .build();
+    }
+
+    @Test
+    void incompleteBatchRequestsRetryAndContinuesProcessingRemainingItems() {
+        when(paymentTransactionRepository.existsByExternalId("failed"))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("Test database failure"));
+        var batch = CassoWebhookRequest.builder()
+                .data(List.of(
+                        CassoWebhookRequest.Item.builder().id("failed").build(),
+                        CassoWebhookRequest.Item.builder().id("recorded").amount(BigDecimal.ONE).build()))
+                .build();
+
+        assertThatThrownBy(() -> service.processCasso(batch))
+                .isInstanceOfSatisfying(com.fitmatch.exception.BusinessException.class,
+                        error -> assertThat(error.getErrorCode())
+                                .isEqualTo(com.fitmatch.common.enums.ErrorCode.PAYMENT_WEBHOOK_RETRY));
+        assertThat(savedTxn().getExternalId()).isEqualTo("recorded");
     }
 
     @Test
@@ -292,5 +313,85 @@ class PaymentWebhookServiceImplTest {
         assertThat(txn.getDirection()).isEqualTo(PaymentTxnDirection.IN);
         assertThat(txn.getRefCode()).isEqualTo("FM10ABCDEF");
         verify(withdrawalRequestRepository, never()).findByRefCode(anyString());
+    }
+
+    @Test
+    void groupOrder_invalidPaymentHold_marksLateArrivalWithoutConfirming() {
+        when(paymentTransactionRepository.existsByExternalId("casso-grp-1")).thenReturn(false);
+        PaymentOrder o = order(PaymentStatus.PENDING, new BigDecimal("100000"),
+                LocalDateTime.now().plusHours(1), TicketStatus.PENDING_PAYMENT);
+        o.getTicket().setGroupClass(com.fitmatch.entity.GroupClass.builder().id(88L).build());
+        when(paymentOrderRepository.findByRefCode("FM10ABCDEF")).thenReturn(Optional.of(o));
+        when(groupClasses.hasValidPaymentHold(o)).thenReturn(false);
+
+        int matched = service.processCasso(oneItem("casso-grp-1", new BigDecimal("100000"), "FM10ABCDEF"));
+
+        assertThat(matched).isZero();
+        assertThat(o.getStatus()).isEqualTo(PaymentStatus.PENDING);
+        verify(ticketPaymentHandler, never()).onPaymentConfirmed(any(), any(), anyString());
+        assertThat(savedTxn().getAnomaly()).isEqualTo(PaymentTxnAnomaly.LATE_ARRIVAL);
+        verify(notificationDispatcher).ticketPaymentFailed(eq(o.getTicket()), anyString());
+    }
+
+    @Test
+    void ptAddon_applyPaidTrue_confirmsOrderWithoutTicketPaymentHandler() {
+        when(paymentTransactionRepository.existsByExternalId("casso-addon-1")).thenReturn(false);
+        Ticket ticket = Ticket.builder().id(1L).status(TicketStatus.ACTIVE).build();
+        var session = com.fitmatch.entity.TrainingSession.builder().id(16L).ticket(ticket).build();
+        var addon = com.fitmatch.entity.SessionPtAddon.builder().id(15L).session(session).build();
+        PaymentOrder o = PaymentOrder.builder()
+                .id(5L).refCode("FM10ABCDEF").amount(new BigDecimal("100000"))
+                .status(PaymentStatus.PENDING).expiresAt(LocalDateTime.now().plusHours(1))
+                .ptAddon(addon).build();
+        when(paymentOrderRepository.findByRefCode("FM10ABCDEF")).thenReturn(Optional.of(o));
+        when(addonService.applyPaid(o)).thenReturn(true);
+
+        int matched = service.processCasso(oneItem("casso-addon-1", new BigDecimal("100000"), "FM10ABCDEF"));
+
+        assertThat(matched).isEqualTo(1);
+        assertThat(o.getStatus()).isEqualTo(PaymentStatus.PAID);
+        verify(addonService).lockForMutation(session);
+        verify(addonService).applyPaid(o);
+        verify(ticketPaymentHandler, never()).onPaymentConfirmed(any(), any(), anyString());
+        PaymentTransaction txn = savedTxn();
+        assertThat(txn.getAnomaly()).isNull();
+        assertThat(txn.getReconStatus()).isEqualTo(ReconStatus.APPLIED);
+    }
+
+    @Test
+    void ptAddon_applyPaidFalse_marksLateArrivalAndNotifiesTicket() {
+        when(paymentTransactionRepository.existsByExternalId("casso-addon-2")).thenReturn(false);
+        Ticket ticket = Ticket.builder().id(1L).status(TicketStatus.ACTIVE).build();
+        var session = com.fitmatch.entity.TrainingSession.builder().id(16L).ticket(ticket).build();
+        var addon = com.fitmatch.entity.SessionPtAddon.builder().id(15L).session(session).build();
+        PaymentOrder o = PaymentOrder.builder()
+                .id(5L).refCode("FM10ABCDEF").amount(new BigDecimal("100000"))
+                .status(PaymentStatus.PENDING).expiresAt(LocalDateTime.now().plusHours(1))
+                .ptAddon(addon).build();
+        when(paymentOrderRepository.findByRefCode("FM10ABCDEF")).thenReturn(Optional.of(o));
+        when(addonService.applyPaid(o)).thenReturn(false);
+
+        int matched = service.processCasso(oneItem("casso-addon-2", new BigDecimal("100000"), "FM10ABCDEF"));
+
+        assertThat(matched).isZero();
+        assertThat(o.getStatus()).isEqualTo(PaymentStatus.EXPIRED);
+        assertThat(savedTxn().getAnomaly()).isEqualTo(PaymentTxnAnomaly.LATE_ARRIVAL);
+        verify(notificationDispatcher).ticketPaymentFailed(eq(ticket), anyString());
+        verify(ticketPaymentHandler, never()).onPaymentConfirmed(any(), any(), anyString());
+    }
+
+    @Test
+    void postLockDuplicateExternalId_skipsWithoutDuplicateHold() {
+        when(paymentTransactionRepository.existsByExternalId("casso-dup")).thenReturn(false, true);
+        PaymentOrder o = order(PaymentStatus.PENDING, new BigDecimal("100000"),
+                LocalDateTime.now().plusHours(1), TicketStatus.PENDING_PAYMENT);
+        when(paymentOrderRepository.findByRefCode("FM10ABCDEF")).thenReturn(Optional.of(o));
+
+        int matched = service.processCasso(oneItem("casso-dup", new BigDecimal("100000"), "FM10ABCDEF"));
+
+        assertThat(matched).isZero();
+        assertThat(o.getStatus()).isEqualTo(PaymentStatus.PENDING);
+        verify(paymentTransactionRepository, never()).save(any());
+        verify(ticketPaymentHandler, never()).onPaymentConfirmed(any(), any(), anyString());
     }
 }

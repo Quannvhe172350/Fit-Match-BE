@@ -28,6 +28,8 @@ public class PtSlotCellDto {
     private LocalDate date;
     private LocalTime startTime;
     private LocalTime endTime;
+    private int slotCount;
+    private long firstSlotMinutes;
 
     /** true = đã có người đặt; FE hiển thị mờ và không cho bấm. */
     private boolean taken;

@@ -1,5 +1,7 @@
 package com.fitmatch.dto.pt;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -33,4 +35,10 @@ public class CertificationRequest {
 
     @Size(max = 500)
     private String credentialUrl;
+
+    @JsonIgnore
+    @AssertTrue(message = "Ngày hết hạn chứng chỉ phải bằng hoặc sau ngày cấp.")
+    public boolean isDateRangeValid() {
+        return issueDate == null || expiryDate == null || !expiryDate.isBefore(issueDate);
+    }
 }

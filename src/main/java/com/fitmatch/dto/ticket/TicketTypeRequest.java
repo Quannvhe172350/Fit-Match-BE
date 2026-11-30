@@ -1,7 +1,9 @@
 package com.fitmatch.dto.ticket;
 
 import com.fitmatch.common.enums.TicketKind;
+import com.fitmatch.entity.PlatformTicketConfig;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -36,25 +38,23 @@ public class TicketTypeRequest {
 
     /** Vé DAY bỏ trống hoặc để 1; vé PACKAGE bắt buộc >= 2. Service tự chuẩn hoá. */
     @Positive(message = "Day count must be positive")
+    @Max(value = PlatformTicketConfig.MAX_PACKAGE_DAYS, message = "Số ngày của gói vượt giới hạn {value}.")
     private Integer dayCount;
 
-    /**
-     * Độ dài mỗi buổi tập, tính bằng PHÚT. Bỏ trống = không ràng buộc (nhận mọi
-     * ca). Có giá trị thì khách chỉ đặt được ca dài đúng ngần này.
-     *
-     * <p>Trần 8 tiếng: quá mốc đó thì không còn là một buổi tập mà là cả ngày mở
-     * cửa, và chắc chắn là gõ nhầm đơn vị (nhập giờ vào ô phút).
-     */
-    @Positive(message = "Minutes per day must be positive")
-    @Max(value = 480, message = "Minutes per day must be <= 480")
+    /** Độ dài của một khung đặt lịch, tính bằng phút. */
+    @NotNull(message = "Nhập thời lượng một buổi tập.")
+    @jakarta.validation.constraints.Min(value = 15)
+    @Max(value = 240)
     private Integer minutesPerDay;
 
     @NotNull(message = "Price is required")
     @DecimalMin(value = "0.0", message = "Price must be >= 0")
+    @Digits(integer = 10, fraction = 2)
     private BigDecimal price;
 
     /** Câu 6: phụ phí PT tính cho MỖI NGÀY; null/0 = gym không tính thêm. */
     @DecimalMin(value = "0.0", message = "PT surcharge must be >= 0")
+    @Digits(integer = 10, fraction = 2)
     private BigDecimal ptSurchargePerDay;
 
     /**
@@ -62,5 +62,5 @@ public class TicketTypeRequest {
      * gắn chi nhánh nào thì không ai mua được, chỉ tạo rác trong catalog.
      */
     @NotEmpty(message = "At least one branch must be selected")
-    private List<Long> branchIds;
+    private List<@NotNull @Positive Long> branchIds;
 }

@@ -18,6 +18,8 @@ public class SessionPtAddon extends BaseEntity {
     @Column(name = "session_date", nullable = false) private LocalDate sessionDate;
     @Column(name = "slot_start", nullable = false) private LocalTime slotStart;
     @Column(name = "slot_end", nullable = false) private LocalTime slotEnd;
+    @Column(name = "extra_hours", nullable = false) private int extraHours;
+    @Column(name = "extra_blocks", nullable = false) private int extraBlocks;
     @Column(nullable = false, precision = 14, scale = 2) private BigDecimal amount;
     @Column(name = "refunded_amount", nullable = false, precision = 14, scale = 2)
     @Builder.Default private BigDecimal refundedAmount = BigDecimal.ZERO;

@@ -33,9 +33,14 @@ public class MediaUrlResolver {
 
     private final StorageService storageService;
     private final MediaProperties properties;
+    @org.springframework.beans.factory.annotation.Value("${app.base-url:http://localhost:8080}")
+    private String baseUrl;
 
     public String urlFor(MediaAsset media) {
         if (media == null) return null;
+        if (media.getEntityType() == com.fitmatch.common.enums.MediaEntityType.CHECK_IN) {
+            return baseUrl + "/api/media/raw/" + media.getStorageKey();
+        }
         String resolved = resolveKey(media.getStorageKey());
         // Chỉ rơi về URL đã lưu khi không dựng lại được (bản ghi cũ thiếu
         // storageKey) — chứ không ưu tiên nó, xem javadoc lớp.
@@ -44,6 +49,9 @@ public class MediaUrlResolver {
 
     public String thumbnailUrlFor(MediaAsset media) {
         if (media == null) return null;
+        if (media.getEntityType() == com.fitmatch.common.enums.MediaEntityType.CHECK_IN) {
+            return baseUrl + "/api/media/raw/" + (media.getThumbnailKey() == null ? media.getStorageKey() : media.getThumbnailKey());
+        }
         // Ảnh nhỏ sẵn thì không có bản thu nhỏ riêng — dùng luôn ảnh gốc để FE
         // không phải xử lý trường hợp null.
         return media.getThumbnailKey() == null

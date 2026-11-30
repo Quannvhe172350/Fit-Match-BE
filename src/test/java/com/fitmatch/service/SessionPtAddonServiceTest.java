@@ -20,6 +20,33 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class) @MockitoSettings(strictness=Strictness.LENIENT)
 class SessionPtAddonServiceTest {
+    @Test
+    void returnedPtCreditKeepsPaidAddonRefundableAfterOriginalDate() {
+        session.setStatus(SessionStatus.PT_REBOOK_AVAILABLE);
+        session.setSessionDate(LocalDate.now().minusDays(2));
+        addon.setStatus(PtAddonStatus.APPLIED);
+        addon.setRefundedAmount(BigDecimal.ZERO);
+        when(addons.findBySession_Ticket_IdAndStatus(10L, PtAddonStatus.APPLIED)).thenReturn(List.of(addon));
+        var preview = service.previewTicket(session.getTicket());
+        assertThat(preview.partial()).isEqualByComparingTo("100000");
+        assertThat(preview.retained()).isEqualByComparingTo("0");
+    }
+    @Test
+    void partialTicketRefundKeepsThePenaltyFromAnAlreadyCancelledSession() {
+        session.setStatus(SessionStatus.CANCELLED_BY_CUSTOMER);
+        addon.setStatus(PtAddonStatus.REFUNDED);
+        addon.setRefundedAmount(new BigDecimal("50000"));
+        when(addons.findBySession_Ticket_IdAndStatus(10L, PtAddonStatus.REFUNDED)).thenReturn(List.of(addon));
+        when(addons.remainingPaidForTicket(10L)).thenReturn(new BigDecimal("50000"));
+
+        var preview = service.previewTicket(session.getTicket());
+        assertThat(preview.partial()).isZero();
+        assertThat(preview.full()).isEqualByComparingTo("50000");
+        assertThat(service.refundTicket(session.getTicket(), false)).isEqualByComparingTo("50000");
+        assertThat(addon.getRefundedAmount()).isEqualByComparingTo("50000");
+        verifyNoInteractions(wallet);
+    }
+
     @Mock SessionPtAddonRepository addons;
     @Mock TrainingSessionRepository sessions;
     @Mock TicketRepository tickets;
@@ -32,6 +59,7 @@ class SessionPtAddonServiceTest {
     @Mock SessionLifecycle lifecycle;
     @Mock SessionCancelRefundCalculator refunds;
     @Mock EntityManager entityManager;
+    @Mock BranchCapacityValidator capacity;
     @InjectMocks SessionPtAddonService service;
     TrainingSession session;
     PtProfile pt;
@@ -90,6 +118,64 @@ class SessionPtAddonServiceTest {
         assertThat(session.getPtProfile()).isEqualTo(pt); assertThat(session.isPtAddonPaid()).isTrue();
         assertThat(addon.getStatus()).isEqualTo(PtAddonStatus.APPLIED);
         verify(wallet,times(1)).holdForTicket(1L,10L,addon.getAmount());
+    }
+
+    @Test void paidExtraHourKeepsOriginalStartAndExtendsEndExactlyOnce() {
+        session.getTicket().setWithPt(true);
+        session.getTicket().setMinutesPerDay(60);
+        session.getTicket().setPtSurchargePerDay(BigDecimal.valueOf(75000));
+        session.setPtProfile(pt);
+        session.setPtSlotStart(LocalTime.of(8, 0));
+        session.setPtSlotEnd(LocalTime.of(9, 0));
+        addon.setExtraHours(1);
+        addon.setSlotStart(LocalTime.of(9, 0));
+        addon.setSlotEnd(LocalTime.of(10, 0));
+        when(slots.resolveSlot(11L, 2L, session.getSessionDate(), LocalTime.of(8, 0), 20L, 120))
+                .thenReturn(new PtSlotValidator.ResolvedSlot(null, LocalTime.of(8, 0), LocalTime.of(10, 0), List.of()));
+        var selection = new SessionPtAddonService.Request(11L, LocalTime.of(9, 0), 1);
+        assertThat(service.quote("customer", 20L, selection).amount()).isEqualByComparingTo("75000");
+
+        PaymentOrder order = PaymentOrder.builder().ptAddon(addon).amount(addon.getAmount()).build();
+        assertThat(service.applyPaid(order)).isTrue();
+        assertThat(service.applyPaid(order)).isTrue();
+        assertThat(session.getPtSlotStart()).isEqualTo(LocalTime.of(8, 0));
+        assertThat(session.getPtSlotEnd()).isEqualTo(LocalTime.of(10, 0));
+        assertThat(session.requiredPtMinutes()).isEqualTo(120);
+        verify(wallet).holdForTicket(1L, 10L, addon.getAmount());
+    }
+
+    @Test void extensionBuysExactlyOnePurchasedTicketDuration() {
+        session.getTicket().setWithPt(true);
+        session.getTicket().setMinutesPerDay(45);
+        session.getTicket().setPtSurchargePerDay(BigDecimal.valueOf(75000));
+        session.setPtProfile(pt);
+        session.setPtSlotStart(LocalTime.of(8, 0));
+        session.setPtSlotEnd(LocalTime.of(8, 45));
+        LocalTime extensionEnd = LocalTime.of(9, 30);
+        when(slots.resolveSlot(11L, 2L, session.getSessionDate(), LocalTime.of(8, 0), 20L, 90))
+                .thenReturn(new PtSlotValidator.ResolvedSlot(null, LocalTime.of(8, 0), extensionEnd, List.of()));
+        assertThatThrownBy(() -> service.quote("customer", 20L,
+                new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 0, 2)))
+                .hasMessageContaining("chỉ mua thêm một suất PT");
+        var selection = new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 0, 1);
+        BigDecimal amount = service.quote("customer", 20L, selection).amount();
+        assertThat(amount).isEqualByComparingTo("75000");
+        assertThatThrownBy(() -> service.quote("customer", 20L,
+                new SessionPtAddonService.Request(11L, LocalTime.of(8, 45), 1)))
+                .hasMessageContaining("đúng một buổi ghi trên vé");
+
+        var result = service.create("customer", 20L, selection, "one-block", amount);
+        assertThat(result.extraBlocks()).isEqualTo(1);
+        var order = ArgumentCaptor.forClass(PaymentOrder.class);
+        verify(orders).saveAndFlush(order.capture());
+        assertThat(session.getPtSlotEnd()).isEqualTo(LocalTime.of(8, 45));
+        assertThat(service.applyPaid(order.getValue())).isTrue();
+        assertThat(service.applyPaid(order.getValue())).isTrue();
+        assertThat(session.getPtSlotStart()).isEqualTo(LocalTime.of(8, 0));
+        assertThat(session.getPtSlotEnd()).isEqualTo(extensionEnd);
+        assertThat(session.requiredPtMinutes()).isEqualTo(90);
+        verify(capacity, atLeastOnce()).assertAvailable(session, LocalTime.of(8, 45), extensionEnd);
+        verify(wallet).holdForTicket(1L, 10L, amount);
     }
     @Test void lateMoneyNeverAssignsPt() {
         addon.setHoldExpiresAt(LocalDateTime.now().minusMinutes(1));

@@ -15,8 +15,10 @@ import java.util.List;
 @AllArgsConstructor
 public class FitnessPreferencesDto {
 
-    private List<String> styles;
+    private List<@jakarta.validation.constraints.NotBlank String> styles;
+    @jakarta.validation.constraints.Size(max = 255)
     private String frequency;
+    @jakarta.validation.constraints.Size(max = 255)
     private String equipmentAccess;
     private String injuries;
 }

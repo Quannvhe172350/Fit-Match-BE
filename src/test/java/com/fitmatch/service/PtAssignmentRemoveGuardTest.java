@@ -9,11 +9,13 @@ import com.fitmatch.entity.PtAssignment;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.repository.TrainingSessionRepository;
+import com.fitmatch.repository.GroupClassRepository;
 import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.PtAssignmentRepository;
 import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.repository.PtShiftAssignmentRepository;
 import com.fitmatch.service.impl.PtAssignmentServiceImpl;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -38,15 +40,29 @@ class PtAssignmentRemoveGuardTest {
     @Mock private GymBranchRepository gymBranchRepository;
     @Mock private TrainingSessionRepository trainingSessionRepository;
     @Mock private PtShiftAssignmentRepository ptShiftAssignmentRepository;
+    @Mock private GroupClassRepository groupClassRepository;
     @InjectMocks private PtAssignmentServiceImpl service;
+
+    @BeforeEach
+    void stubLock() {
+        org.mockito.Mockito.lenient().when(ptProfileRepository.lockById(2L))
+                .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
+    }
+
+    private PtAssignment branchAssignment() {
+        return PtAssignment.builder().id(7L)
+                .gymBranch(GymBranch.builder().id(4L).name("Chi nhánh A").build()).build();
+    }
 
     @Test
     void remove_withUpcomingSessions_blocksAndDoesNotDelete() {
         when(ptProfileRepository.findByIdAndGymProfile_User_Username(2L, "gym"))
                 .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(7L, "gym"))
-                .thenReturn(Optional.of(PtAssignment.builder().id(7L).build()));
-        when(trainingSessionRepository.countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(eq(2L), any(), any()))
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
+                .thenReturn(Optional.of(branchAssignment()));
+        when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(2L);
+        when(trainingSessionRepository.countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                eq(2L), eq(4L), any(), any()))
                 .thenReturn(3L);
 
         assertThatThrownBy(() -> service.remove("gym", 2L, 7L))
@@ -59,10 +75,12 @@ class PtAssignmentRemoveGuardTest {
     void remove_noUpcomingSessions_deletes() {
         when(ptProfileRepository.findByIdAndGymProfile_User_Username(2L, "gym"))
                 .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
-        PtAssignment a = PtAssignment.builder().id(7L).build();
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(7L, "gym"))
+        PtAssignment a = branchAssignment();
+        when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(2L);
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
                 .thenReturn(Optional.of(a));
-        when(trainingSessionRepository.countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(eq(2L), any(), any()))
+        when(trainingSessionRepository.countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                eq(2L), eq(4L), any(), any()))
                 .thenReturn(0L);
 
         service.remove("gym", 2L, 7L);
@@ -75,17 +93,34 @@ class PtAssignmentRemoveGuardTest {
     void remove_withFutureShifts_blocksAndDoesNotDelete() {
         when(ptProfileRepository.findByIdAndGymProfile_User_Username(2L, "gym"))
                 .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(7L, "gym"))
-                .thenReturn(Optional.of(PtAssignment.builder().id(7L).build()));
-        when(trainingSessionRepository.countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(
-                eq(2L), any(), any())).thenReturn(0L);
-        when(ptShiftAssignmentRepository.countByPtProfile_IdAndActiveTrueAndWorkDateGreaterThanEqual(
-                eq(2L), any())).thenReturn(5L);
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
+                .thenReturn(Optional.of(branchAssignment()));
+        when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(2L);
+        when(trainingSessionRepository.countByPtProfile_IdAndGymBranch_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                eq(2L), eq(4L), any(), any())).thenReturn(0L);
+        when(ptShiftAssignmentRepository.countUnfinishedByPtAndBranch(
+                eq(2L), eq(4L), any(), any())).thenReturn(5L);
 
         assertThatThrownBy(() -> service.remove("gym", 2L, 7L))
                 .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("đã được xếp ca");
+                .hasMessageContaining("ca tại Chi nhánh A");
 
+        verify(ptAssignmentRepository, never()).delete(any());
+    }
+
+    @Test
+    void remove_withGroupClassAtBranch_blocks() {
+        when(ptProfileRepository.findByIdAndGymProfile_User_Username(2L, "gym"))
+                .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
+                .thenReturn(Optional.of(branchAssignment()));
+        when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(2L);
+        when(groupClassRepository.hasUnfinishedClasses(
+                eq(2L), eq(4L), any(), any())).thenReturn(true);
+
+        assertThatThrownBy(() -> service.remove("gym", 2L, 7L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("còn lớp nhóm tại Chi nhánh A");
         verify(ptAssignmentRepository, never()).delete(any());
     }
 

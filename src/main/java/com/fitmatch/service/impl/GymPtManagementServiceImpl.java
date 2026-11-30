@@ -6,6 +6,7 @@ import com.fitmatch.common.enums.PtStatus;
 import com.fitmatch.common.enums.Role;
 import com.fitmatch.common.enums.UserStatus;
 import com.fitmatch.common.response.PageResponse;
+import com.fitmatch.config.TimeZoneConfig;
 import com.fitmatch.dto.pt.CreateGymPtRequest;
 import com.fitmatch.dto.pt.GymPtResponse;
 import com.fitmatch.dto.pt.UpdateGymPtRequest;
@@ -19,6 +20,7 @@ import com.fitmatch.repository.UserRepository;
 import com.fitmatch.service.AuditService;
 import com.fitmatch.service.GymPtManagementService;
 import com.fitmatch.service.PtShiftRosterService;
+import com.fitmatch.service.support.EmailVerificationIssuer;
 import com.fitmatch.service.support.GymProfileResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +30,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.time.Period;
+import java.time.ZoneId;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -38,18 +43,26 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class GymPtManagementServiceImpl implements GymPtManagementService {
 
+    private static final int MIN_TRAINER_AGE = 18;
+
     private final PtProfileRepository ptProfileRepository;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final GymProfileResolver gymProfileResolver;
     private final AuditService auditService;
     private final com.fitmatch.repository.TrainingSessionRepository trainingSessionRepository;
+    private final com.fitmatch.repository.GroupClassRepository groupClassRepository;
+    private final jakarta.persistence.EntityManager entityManager;
     private final com.fitmatch.repository.GymBranchRepository gymBranchRepository;
     private final com.fitmatch.repository.PtAssignmentRepository ptAssignmentRepository;
     private final com.fitmatch.service.support.RatingAggregator ratingAggregator;
     private final com.fitmatch.repository.DisputeRepository disputeRepository;
+    private final com.fitmatch.repository.IssueReportRepository issueReportRepository;
+    private final com.fitmatch.repository.SessionPtCancellationRepository ptCancellationRepository;
     private final PtShiftRosterService ptShiftRosterService;
     private final com.fitmatch.service.support.PtAvatarResolver ptAvatarResolver;
+    private final EmailVerificationIssuer emailVerificationIssuer;
+    private final com.fitmatch.repository.VerificationTokenRepository verificationTokenRepository;
 
     /**
      * Mọi phản hồi PT đều đi qua đây để bảng PT của gym không có ô ảnh trống, và
@@ -84,6 +97,7 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
     @Transactional
     public GymPtResponse createPt(String gymUsername, CreateGymPtRequest request) {
         GymProfile gym = gymProfileResolver.requireApprovedGym(gymUsername);
+        validateExperience(request.getBirthDate(), request.getExperienceYears());
 
         if (userRepository.existsByUsername(request.getUsername())) {
             throw new BusinessException(ErrorCode.USERNAME_EXISTS,
@@ -102,20 +116,18 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
                 .phone(request.getPhone())
                 .role(Role.ROLE_PT)
                 .status(UserStatus.ACTIVE)
-                // N-1: Gym chịu trách nhiệm email PT (do Gym nhập) -> đánh dấu đã
-                // xác thực để PT đăng nhập được ngay. Nếu để false, verify-gate
-                // (P1-11) chặn login mà không ai phát token cho PT.
-                .emailVerified(true)
+                .emailVerified(false)
                 .build());
 
         PtProfile profile = ptProfileRepository.save(PtProfile.builder()
                 .user(ptUser)
                 .gymProfile(gym)
-                .displayName(request.getDisplayName())
+                .displayName(request.getDisplayName().strip())
                 .bio(request.getBio())
                 .specialization(request.getSpecialization())
                 .serviceArea(request.getServiceArea())
                 .experienceYears(request.getExperienceYears())
+                .birthDate(request.getBirthDate())
                 .status(PtStatus.ACTIVE)
                 .active(true)
                 .build());
@@ -123,7 +135,7 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
         // UC-019/022: gán chi nhánh ngay trong cùng transaction — PT không bao giờ
         // tồn tại ở trạng thái "chưa thuộc chi nhánh nào". Chi nhánh phải thuộc
         // chính Gym này và đang hoạt động (cùng luật với PtAssignmentServiceImpl).
-        for (Long branchId : request.getBranchIds().stream().filter(java.util.Objects::nonNull).distinct().toList()) {
+        for (Long branchId : request.getBranchIds().stream().distinct().toList()) {
             var branch = gymBranchRepository.findByIdAndGymProfile_User_Username(branchId, gymUsername)
                     .orElseThrow(() -> new ResourceNotFoundException("Gym branch", branchId));
             if (!branch.isActive()) {
@@ -136,6 +148,7 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
 
         auditService.record(AuditActions.PT_CREATED_BY_GYM, "PtProfile", profile.getId(),
                 "PT " + ptUser.getUsername() + " created by gym " + gymUsername);
+        emailVerificationIssuer.issue(ptUser);
         log.info("PT {} created under gym {} (profile {})", ptUser.getUsername(), gymUsername, profile.getId());
         return withAvatar(profile);
     }
@@ -189,8 +202,24 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
     @Transactional
     public GymPtResponse update(String gymUsername, Long ptId, UpdateGymPtRequest request) {
         PtProfile profile = requireOwnedPt(gymUsername, ptId);
+        User user = profile.getUser();
+        String phone = request.getPhone() != null ? request.getPhone() : user.getPhone();
+        if (phone == null || phone.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số điện thoại huấn luyện viên là bắt buộc.");
+        }
+        if (request.isClearExperienceYears() && request.getExperienceYears() != null) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Không thể vừa nhập vừa xóa số năm kinh nghiệm.");
+        }
+        if (request.getBirthDate() != null || request.getExperienceYears() != null) {
+            LocalDate birthDate = request.getBirthDate() != null ? request.getBirthDate() : profile.getBirthDate();
+            Integer years = request.getExperienceYears() != null ? request.getExperienceYears() : profile.getExperienceYears();
+            validateExperience(birthDate, request.isClearExperienceYears() ? null : years);
+        }
         if (request.getDisplayName() != null) {
-            profile.setDisplayName(request.getDisplayName());
+            if (request.getDisplayName().isBlank()) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Tên hiển thị của huấn luyện viên là bắt buộc.");
+            }
+            profile.setDisplayName(request.getDisplayName().strip());
         }
         if (request.getBio() != null) {
             profile.setBio(request.getBio());
@@ -201,25 +230,70 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
         if (request.getServiceArea() != null) {
             profile.setServiceArea(request.getServiceArea());
         }
-        if (request.getExperienceYears() != null) {
+        if (request.getBirthDate() != null) {
+            profile.setBirthDate(request.getBirthDate());
+        }
+        if (request.getExperienceYears() != null || request.isClearExperienceYears()) {
             profile.setExperienceYears(request.getExperienceYears());
         }
-        // Số điện thoại nằm ở User chứ không ở PtProfile: Gym tạo tài khoản PT nên
-        // cũng là bên sửa liên hệ khi PT đổi số. Email/username là định danh đăng
-        // nhập nên KHÔNG sửa ở đây.
-        if (request.getPhone() != null && profile.getUser() != null) {
-            profile.getUser().setPhone(request.getPhone().isBlank() ? null : request.getPhone());
-            userRepository.save(profile.getUser());
+        String nextEmail = request.getEmail() == null ? null
+                : request.getEmail().strip().toLowerCase(java.util.Locale.ROOT);
+        boolean emailChanged = nextEmail != null && !nextEmail.equalsIgnoreCase(user.getEmail());
+        if (emailChanged) {
+            if (userRepository.existsByEmailAndIdNot(nextEmail, user.getId())) {
+                throw new BusinessException(ErrorCode.EMAIL_EXISTS, "Email này đã được sử dụng");
+            }
+            verificationTokenRepository.invalidateExisting(user, com.fitmatch.common.enums.TokenType.PASSWORD_RESET);
+            user.setEmail(nextEmail);
+            user.setEmailVerified(false);
+            user.setTokenVersion(user.getTokenVersion() + 1);
+        }
+        if (request.getPhone() != null) {
+            user.setPhone(phone.strip());
+        }
+        if (emailChanged || request.getPhone() != null) {
+            userRepository.save(user);
+        }
+        if (emailChanged) {
+            emailVerificationIssuer.issue(user);
         }
         ptProfileRepository.save(profile);
         log.info("PT profile {} updated by gym {}", ptId, gymUsername);
         return withAvatar(profile);
     }
 
+    private static void validateExperience(LocalDate birthDate, Integer years) {
+        if (years != null && years < 1) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số năm kinh nghiệm phải từ 1 trở lên.");
+        }
+        if (birthDate == null) {
+            if (years != null) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Cần nhập ngày sinh để xác định số năm kinh nghiệm tối đa.");
+            }
+            return;
+        }
+        if (birthDate.getYear() < 1900) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Ngày sinh của huấn luyện viên không hợp lệ.");
+        }
+
+        LocalDate today = LocalDate.now(ZoneId.of(TimeZoneConfig.APP_ZONE));
+        int maxExperience = Period.between(birthDate, today).getYears() - MIN_TRAINER_AGE;
+        if (maxExperience < 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Huấn luyện viên phải từ đủ 18 tuổi.");
+        }
+        if (years != null && years > maxExperience) {
+            String message = maxExperience == 0
+                    ? "Huấn luyện viên chưa đủ 19 tuổi chưa thể khai 1 năm kinh nghiệm."
+                    : "Số năm kinh nghiệm tối đa là " + maxExperience + " năm, tính theo tuổi của huấn luyện viên.";
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, message);
+        }
+    }
+
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public GymPtResponse updateStatus(String gymUsername, Long ptId, PtStatus status) {
         PtProfile profile = requireOwnedPt(gymUsername, ptId);
+        entityManager.refresh(profile, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if (status == PtStatus.SUSPENDED) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Suspension is an admin action; gyms can only set ACTIVE or INACTIVE");
@@ -231,10 +305,14 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
         // P1-16: không cho tắt PT khi còn buổi tập tương lai — khách đã chọn PT
         // này cho ngày cụ thể, phải để họ đổi PT trước.
         if (status == PtStatus.INACTIVE) {
+            var now = java.time.LocalDateTime.now(ZoneId.of(TimeZoneConfig.APP_ZONE));
+            if (groupClassRepository.hasUnfinishedClasses(ptId, null, now.toLocalDate(), now.toLocalTime())) {
+                throw new BusinessException(ErrorCode.INVALID_STATE,
+                        "Không thể tắt PT khi còn lớp nhóm. Hãy xử lý lớp trước.");
+            }
             long future = trainingSessionRepository
-                    .countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(
-                            ptId, com.fitmatch.common.enums.SessionStatus.SCHEDULED,
-                            java.time.LocalDate.now());
+                    .countByPtProfile_IdAndGroupClassIsNullAndStatusAndSessionDateGreaterThanEqual(
+                            ptId, com.fitmatch.common.enums.SessionStatus.SCHEDULED, now.toLocalDate());
             if (future > 0) {
                 throw new BusinessException(ErrorCode.INVALID_STATE,
                         "Không thể tắt PT: còn " + future + " buổi tập đã đặt. "
@@ -265,16 +343,40 @@ public class GymPtManagementServiceImpl implements GymPtManagementService {
     @Transactional(readOnly = true)
     public com.fitmatch.dto.pt.PtPerformanceResponse getPerformance(String gymUsername, Long ptId) {
         PtProfile pt = requireOwnedPt(gymUsername, ptId);
+        return performance(pt);
+    }
+
+    @Transactional(readOnly = true)
+    public com.fitmatch.dto.pt.PtPerformanceResponse myPerformance(String username) {
+        PtProfile pt = ptProfileRepository.findByUser_Username(username)
+                .orElseThrow(() -> new ResourceNotFoundException("PT profile", username));
+        return performance(pt);
+    }
+
+    private com.fitmatch.dto.pt.PtPerformanceResponse performance(PtProfile pt) {
+        Long ptId = pt.getId();
         var rating = ratingAggregator.forPt(ptId);
-        return new com.fitmatch.dto.pt.PtPerformanceResponse(
-                pt.getId(), pt.getDisplayName(),
-                rating.average(), rating.count(),
-                // Câu 9: không còn NO_SHOW — buổi tiêu theo ngày bất kể khách có mặt.
-                // Cột thứ ba giữ 0 để client cũ không vỡ khi đọc.
-                trainingSessionRepository.countByPtProfile_IdAndStatus(ptId, com.fitmatch.common.enums.SessionStatus.DONE),
-                trainingSessionRepository.countByPtProfile_IdAndStatus(ptId, com.fitmatch.common.enums.SessionStatus.CANCELLED),
-                0L,
-                disputeRepository.countBySession_PtProfile_Id(ptId));
+        long completed = trainingSessionRepository.countByPtProfile_IdAndStatus(ptId,
+                com.fitmatch.common.enums.SessionStatus.DONE);
+        long cancelled = trainingSessionRepository.countByPtProfile_IdAndStatusIn(ptId, java.util.List.of(
+                com.fitmatch.common.enums.SessionStatus.CANCELLED,
+                com.fitmatch.common.enums.SessionStatus.CANCELLED_BY_GYM,
+                com.fitmatch.common.enums.SessionStatus.CANCELLED_BY_CUSTOMER))
+                + ptCancellationRepository.countByFormerPtProfile_Id(ptId);
+        long noShows = trainingSessionRepository.countByPtProfile_IdAndPtAttendanceStatus(ptId,
+                com.fitmatch.common.enums.AttendanceStatus.ABSENT);
+        long attendanceTotal = trainingSessionRepository.countPastPtAttendance(ptId);
+        return new com.fitmatch.dto.pt.PtPerformanceResponse(ptId, pt.getDisplayName(),
+                rating.average(), rating.count(), completed, cancelled, noShows,
+                disputeRepository.countBySession_PtProfile_Id(ptId),
+                issueReportRepository.countIncidentsForPt(ptId),
+                rate(cancelled, cancelled + completed), rate(noShows, attendanceTotal));
+    }
+
+    private java.math.BigDecimal rate(long count, long total) {
+        if (total == 0) return null;
+        return java.math.BigDecimal.valueOf(count)
+                .divide(java.math.BigDecimal.valueOf(total), 4, java.math.RoundingMode.HALF_UP);
     }
 
     /** PT phải thuộc Gym của operator đang đăng nhập (chống IDOR) và Gym phải còn APPROVED. */

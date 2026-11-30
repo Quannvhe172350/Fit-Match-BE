@@ -92,6 +92,15 @@ public class Dispute extends BaseEntity {
     @Column(name = "assigned_moderator", length = 50)
     private String assignedModerator;
 
+    @Column(name = "gym_evidence_requested_at")
+    private LocalDateTime gymEvidenceRequestedAt;
+
+    @Column(name = "gym_evidence_request_note", length = 500)
+    private String gymEvidenceRequestNote;
+
+    @Column(name = "gym_evidence_submitted_at")
+    private LocalDateTime gymEvidenceSubmittedAt;
+
     @Column(name = "resolved_at")
     private LocalDateTime resolvedAt;
 

@@ -24,8 +24,13 @@ public interface LoyaltyService {
     void earnFromTicket(Ticket ticket);
 
     /**
-     * Hoàn lại điểm đã REDEEM khi vé bị huỷ hoặc hoàn toàn bộ. Không ném lỗi vào
-     * luồng chính; idempotency do caller giữ bằng cờ {@code promoReleased}.
+     * Hoàn lại điểm đã dùng khi vé bị hủy hoặc hoàn toàn bộ. Caller giữ khóa vé
+     * và bảo đảm mỗi vé chỉ được hoàn một lần.
      */
     void refundToTicket(Ticket ticket);
+
+    void reconcileEarnedPoints(com.fitmatch.entity.Ticket ticket, java.math.BigDecimal remainingBasePaid);
+
+    /** Hoàn điểm đã dùng theo phần ngày chưa sử dụng của vé. */
+    void refundUnusedTicketPoints(Ticket ticket, int usedDays);
 }

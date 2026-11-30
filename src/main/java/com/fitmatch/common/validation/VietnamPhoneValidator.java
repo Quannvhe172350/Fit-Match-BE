@@ -33,17 +33,19 @@ public class VietnamPhoneValidator implements ConstraintValidator<VietnamPhone, 
      */
     private static final Pattern NATIONAL = Pattern.compile("^0(?:[35789]\\d{8}|2\\d{9})$");
 
+    private boolean allowEmpty;
+
+    @Override
+    public void initialize(VietnamPhone constraint) {
+        allowEmpty = constraint.allowEmpty();
+    }
+
     @Override
     public boolean isValid(String value, ConstraintValidatorContext context) {
-        if (value == null) {
+        if (value == null || (allowEmpty && value.isEmpty())) {
             return true;
         }
         String compact = SEPARATORS.matcher(value).replaceAll("");
-        // Chuỗi rỗng/toàn khoảng trắng là chuyện của @NotBlank; báo ở đây nữa thì
-        // một ô để trống nhận hai thông báo lỗi.
-        if (compact.isEmpty()) {
-            return true;
-        }
         return NATIONAL.matcher(toNational(compact)).matches();
     }
 

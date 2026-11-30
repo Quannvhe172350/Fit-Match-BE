@@ -103,14 +103,7 @@ public class SessionCancelRefundCalculator {
      * HLV vì PT nghỉ, và những ngày đã huỷ trước đó).
      */
     private BigDecimal remainingRefundable(Ticket ticket) {
-        BigDecimal payable = ticket.getPayableAmount();
-        if (payable == null) {
-            return BigDecimal.ZERO;
-        }
-        return payable
-                .subtract(nvl(ticket.getPtRefundedAmount()))
-                .subtract(nvl(ticket.getSessionRefundedAmount()))
-                .max(BigDecimal.ZERO);
+        return ticket.remainingBasePaid();
     }
 
     /**
@@ -144,7 +137,4 @@ public class SessionCancelRefundCalculator {
         return BigDecimal.ZERO;
     }
 
-    private static BigDecimal nvl(BigDecimal value) {
-        return value == null ? BigDecimal.ZERO : value;
-    }
 }

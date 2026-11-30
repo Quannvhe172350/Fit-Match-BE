@@ -14,6 +14,9 @@ public record PtPerformanceResponse(
         long completedBookings,
         long cancelledBookings,
         long noShowBookings,
-        long disputes
+        long disputes,
+        long incidents,
+        BigDecimal cancellationRate,
+        BigDecimal noShowRate
 ) {
 }

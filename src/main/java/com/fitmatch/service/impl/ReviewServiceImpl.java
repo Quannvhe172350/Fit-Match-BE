@@ -166,7 +166,10 @@ public class ReviewServiceImpl implements ReviewService, com.fitmatch.service.Ti
         if (session.getPtProfile() == null) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "Buổi tập này không có PT để đánh giá");
         }
-        if (session.getStatus() != com.fitmatch.common.enums.SessionStatus.DONE) {
+        boolean completed = session.getStatus() == com.fitmatch.common.enums.SessionStatus.DONE
+                || (session.getStatus() == com.fitmatch.common.enums.SessionStatus.SCHEDULED
+                    && session.getCheckedOutAt() != null);
+        if (!completed) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Chỉ đánh giá PT sau khi buổi tập kết thúc (hiện: " + session.getStatus() + ")");
         }
@@ -300,6 +303,14 @@ public class ReviewServiceImpl implements ReviewService, com.fitmatch.service.Ti
         return toPage(targetType == null
                 ? reviewRepository.findByGymProfile_User_UsernameOrderByIdDesc(gymUsername, pageable)
                 : reviewRepository.findOwnedByType(gymUsername, targetType, pageable), gymUsername);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<ReviewResponse> reviewsForModeration(ReviewStatus status, Pageable pageable) {
+        return toPage(status == null
+                ? reviewRepository.findAllByOrderByIdDesc(pageable)
+                : reviewRepository.findByStatusOrderByIdDesc(status, pageable));
     }
 
     @Override

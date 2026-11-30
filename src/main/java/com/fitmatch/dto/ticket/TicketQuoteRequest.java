@@ -1,6 +1,7 @@
 package com.fitmatch.dto.ticket;
 
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -8,6 +9,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.util.List;
+import java.util.UUID;
+import java.math.BigDecimal;
 
 /**
  * Dùng chung cho /tickets/quote và /tickets/purchase — hai đường phải nhận cùng
@@ -43,5 +46,11 @@ public class TicketQuoteRequest {
      * vì payableAmount do BE chốt chính là số tiền in lên VietQR — lệch một đồng
      * là webhook luôn thấy "trả thiếu" và vé không bao giờ được kích hoạt.
      */
-    private List<Long> serviceIds;
+    private List<@NotNull @Positive Long> serviceIds;
+
+    private UUID walletPaymentKey;
+
+    @jakarta.validation.constraints.Digits(integer = 12, fraction = 2)
+    @jakarta.validation.constraints.DecimalMin("0.01")
+    private BigDecimal expectedWalletAmount;
 }

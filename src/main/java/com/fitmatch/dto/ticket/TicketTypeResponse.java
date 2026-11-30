@@ -54,6 +54,14 @@ public class TicketTypeResponse {
     }
 
     public static TicketTypeResponse of(TicketType t) {
+        return of(t, false);
+    }
+
+    public static TicketTypeResponse ofPublic(TicketType t) {
+        return of(t, true);
+    }
+
+    private static TicketTypeResponse of(TicketType t, boolean publicCatalog) {
         BigDecimal surcharge = t.getPtSurchargePerDay() != null
                 ? t.getPtSurchargePerDay() : BigDecimal.ZERO;
         return TicketTypeResponse.builder()
@@ -68,7 +76,9 @@ public class TicketTypeResponse {
                 .priceWithPt(t.getPrice().add(surcharge.multiply(BigDecimal.valueOf(t.getDayCount()))))
                 .status(t.getStatus())
                 .active(t.isActive())
-                .branches(t.getBranches().stream().map(TicketTypeResponse::branchRef).toList())
+                .branches(t.getBranches().stream()
+                        .filter(link -> !publicCatalog || link.getGymBranch().isActive())
+                        .map(TicketTypeResponse::branchRef).toList())
                 .build();
     }
 

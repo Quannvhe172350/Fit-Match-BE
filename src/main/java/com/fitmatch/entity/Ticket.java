@@ -75,6 +75,10 @@ public class Ticket extends BaseEntity {
     @JoinColumn(name = "gym_branch_id", nullable = false)
     private GymBranch gymBranch;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "group_class_id")
+    private GroupClass groupClass;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private TicketKind kind;
@@ -89,6 +93,9 @@ public class Ticket extends BaseEntity {
      */
     @Column(name = "minutes_per_day")
     private Integer minutesPerDay;
+
+    @Column(name = "single_slot_required", nullable = false)
+    private boolean singleSlotRequired;
 
     /**
      * Khách đã trả phụ phí PT cho vé này. Phụ phí tính theo VÉ (tất cả các ngày),
@@ -153,12 +160,20 @@ public class Ticket extends BaseEntity {
     /**
      * V94: tổng đã hoàn lẻ vì khách HUỶ NGÀY TẬP. Tách khỏi
      * {@link #ptRefundedAmount} vì hai khoản khác hẳn nhau — bên kia là phụ phí
-     * HLV của một ngày khách vẫn tập, bên này là giá trị cả ngày khách đã bỏ.
+     * HLV của một ngày khách vẫn tập, bên này gồm khoản hoàn từ buổi bị hủy hoặc tranh chấp.
      * {@code PartialRefundCalculator} trừ CẢ HAI khi hoàn cả vé.
      */
     @Column(name = "session_refunded_amount", nullable = false, precision = 12, scale = 2)
     @Builder.Default
     private BigDecimal sessionRefundedAmount = BigDecimal.ZERO;
+
+    /** Base ticket funds still available after earlier cancellation or dispute refunds. */
+    public BigDecimal remainingBasePaid() {
+        if (payableAmount == null) return BigDecimal.ZERO;
+        BigDecimal pt = ptRefundedAmount == null ? BigDecimal.ZERO : ptRefundedAmount;
+        BigDecimal sessions = sessionRefundedAmount == null ? BigDecimal.ZERO : sessionRefundedAmount;
+        return payableAmount.subtract(pt).subtract(sessions).max(BigDecimal.ZERO);
+    }
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
@@ -172,6 +187,9 @@ public class Ticket extends BaseEntity {
     /** Thời điểm thanh toán thành công — mốc tích điểm thưởng (câu 35). */
     @Column(name = "purchased_at")
     private LocalDateTime purchasedAt;
+
+    @Column(name = "wallet_payment_key", length = 36)
+    private String walletPaymentKey;
 
     /**
      * Câu 32: hạn dùng vé, chốt lúc mua từ platform_ticket_config (snapshot, không

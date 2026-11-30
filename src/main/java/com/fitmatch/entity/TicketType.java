@@ -84,6 +84,9 @@ public class TicketType extends BaseEntity {
     @Column(name = "minutes_per_day")
     private Integer minutesPerDay;
 
+    @Column(name = "single_slot_required", nullable = false)
+    private boolean singleSlotRequired;
+
     /** Giá vé KHÔNG kèm PT — đây là giá niêm yết trên marketplace. */
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal price;

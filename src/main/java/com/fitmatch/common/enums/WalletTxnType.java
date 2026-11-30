@@ -33,5 +33,9 @@ public enum WalletTxnType {
     DISPUTE_HOLD,
 
     /** Ví khách hàng nhận tiền hoàn từ held của gym (refund/tranh chấp). V61. */
-    REFUND_CREDIT
+    REFUND_CREDIT,
+
+    ADJUSTMENT,
+
+    TICKET_PAYMENT
 }

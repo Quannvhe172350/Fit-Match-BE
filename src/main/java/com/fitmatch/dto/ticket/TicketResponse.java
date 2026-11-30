@@ -28,6 +28,7 @@ public class TicketResponse {
     private String customerName;
 
     private Long ticketTypeId;
+    private Long groupClassId;
     private String ticketTypeName;
     private Long gymProfileId;
     private String gymName;
@@ -39,6 +40,7 @@ public class TicketResponse {
 
     /** Độ dài mỗi buổi (phút). Null = không ràng buộc, độ dài do ca của gym quyết. */
     private Integer minutesPerDay;
+    private boolean singleSlotRequired;
     private boolean withPt;
 
     private BigDecimal unitPrice;
@@ -117,6 +119,7 @@ public class TicketResponse {
     private static TicketResponseBuilder base(Ticket t) {
         return TicketResponse.builder()
                 .id(t.getId())
+                .groupClassId(t.getGroupClass() == null ? null : t.getGroupClass().getId())
                 .customerId(t.getCustomer().getId())
                 .customerName(t.getCustomer().getFullName())
                 .ticketTypeId(t.getTicketType().getId())
@@ -128,6 +131,7 @@ public class TicketResponse {
                 .kind(t.getKind())
                 .dayCount(t.getDayCount())
                 .minutesPerDay(t.getMinutesPerDay())
+                .singleSlotRequired(t.isSingleSlotRequired())
                 .withPt(t.isWithPt())
                 .unitPrice(t.getUnitPrice())
                 .ptSurchargePerDay(t.getPtSurchargePerDay())

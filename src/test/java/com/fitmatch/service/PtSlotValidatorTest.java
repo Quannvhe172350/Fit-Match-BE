@@ -60,6 +60,7 @@ class PtSlotValidatorTest {
     @Mock private TrainingSessionRepository trainingSessionRepository;
     /** Toán học slot là logic thuần, mock nó chỉ làm test kiểm chính cái mock. */
     @Spy private ShiftSlotResolver slotResolver = new ShiftSlotResolver();
+    @Mock private com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
     @InjectMocks private PtSlotValidator validator;
     @Mock private com.fitmatch.repository.SessionPtAddonRepository addonRepository;
 
@@ -79,7 +80,8 @@ class PtSlotValidatorTest {
                 .build();
 
         when(ptProfileRepository.findById(PT_ID))
-                .thenReturn(Optional.of(PtProfile.builder().id(PT_ID).status(PtStatus.ACTIVE).build()));
+                .thenReturn(Optional.of(PtProfile.builder().id(PT_ID).status(PtStatus.ACTIVE)
+                        .user(com.fitmatch.entity.User.builder().emailVerified(true).build()).build()));
         when(ptAssignmentRepository.existsByPtProfile_IdAndGymBranch_Id(PT_ID, BRANCH_ID))
                 .thenReturn(true);
         when(shiftAssignmentRepository.findActiveByPtAndDate(PT_ID, DATE))

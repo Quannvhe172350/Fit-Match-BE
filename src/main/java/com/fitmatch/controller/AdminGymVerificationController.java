@@ -38,13 +38,14 @@ public class AdminGymVerificationController {
 
     @Operation(
             summary = "UC-45 — Danh sách yêu cầu xác minh Gym",
-            description = "Actor: **Admin**. Liệt kê hồ sơ Gym theo trạng thái (mặc định PENDING), phân trang. Read-only.")
+            description = "Actor: **Admin**. Tìm hồ sơ theo tên gym hoặc tài khoản, kết hợp lọc trạng thái và phân trang.")
     @GetMapping
     public ResponseEntity<ApiResponse<PageResponse<GymProfileResponse>>> list(
-            @Parameter(description = "Trạng thái xác minh (mặc định PENDING)")
+            @Parameter(description = "Trạng thái xác minh")
             @RequestParam(required = false) VerificationStatus status,
-            @PageableDefault(size = 20) Pageable pageable) {
-        return ResponseEntity.ok(ApiResponse.success(service.list(status, pageable)));
+            @RequestParam(required = false) String search,
+            @PageableDefault(size = 20, sort = "id") Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(service.list(status, search, pageable)));
     }
 
     @Operation(

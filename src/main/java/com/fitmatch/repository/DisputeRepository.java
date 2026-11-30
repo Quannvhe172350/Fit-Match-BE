@@ -17,6 +17,8 @@ public interface DisputeRepository extends JpaRepository<Dispute, Long> {
     /** Còn tranh chấp chưa đóng cho vé — chống mở trùng (mô hình vé). */
     boolean existsByTicket_IdAndStatusIn(Long ticketId, List<DisputeStatus> statuses);
 
+    List<Dispute> findByTicket_IdAndStatusIn(Long ticketId, List<DisputeStatus> statuses);
+
     Page<Dispute> findByTicket_Customer_UsernameOrderByIdDesc(String username, Pageable pageable);
 
     Page<Dispute> findByTicket_GymProfile_User_UsernameOrderByIdDesc(String username, Pageable pageable);

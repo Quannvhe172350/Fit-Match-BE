@@ -25,10 +25,8 @@ import static com.fitmatch.common.enums.TicketStatus.USED_UP;
  * {@link #transition} để được kiểm tra tính hợp lệ và ghi lịch sử. Không nơi
  * nào khác được gọi {@code ticket.setStatus(...)} trực tiếp.
  *
- * <p>Ba trạng thái kết thúc đều là ngõ cụt. Đáng chú ý nhất là EXPIRED: câu 32
- * quy định vé hết hạn thì tiền tự về gym và khách KHÔNG hoàn được nữa, nên
- * EXPIRED -> REFUNDED bị chặn ngay ở bảng chuyển thay vì kiểm tra rải rác
- * trong RefundService.
+ * Vé đã dùng hết hoặc hết hạn chỉ có thể chuyển sang REFUNDED khi xử lý
+ * yêu cầu duyệt hoàn đã được treo tiền trước lúc vé kết thúc.
  */
 @Component
 @RequiredArgsConstructor
@@ -38,8 +36,8 @@ public class TicketLifecycle {
     private static final Map<TicketStatus, Set<TicketStatus>> ALLOWED = Map.of(
             PENDING_PAYMENT, Set.of(ACTIVE, CANCELLED),
             ACTIVE, Set.of(USED_UP, EXPIRED, REFUNDED),
-            USED_UP, Set.of(),
-            EXPIRED, Set.of(),
+            USED_UP, Set.of(REFUNDED),
+            EXPIRED, Set.of(REFUNDED),
             CANCELLED, Set.of(),
             REFUNDED, Set.of()
     );

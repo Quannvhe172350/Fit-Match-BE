@@ -124,7 +124,7 @@ class ReviewServiceImplTest {
 
     @Test
     void delete_withReports_softRemovesInsteadOfHardDelete() {
-        // P0-0.4: review Ä‘ang bá»‹ report -> soft-delete (REMOVED), KHÃ”NG hard-delete (trÃ¡nh vi pháº¡m FK).
+        // P0-0.4: review đang bị report -> soft-delete (REMOVED), KHÔNG hard-delete (tránh vi phạm FK).
         Review review = Review.builder().id(1L).status(ReviewStatus.VISIBLE)
                 .customer(User.builder().username("john").build())
                 .ticket(usedUpTicket()).rating(3).build();
@@ -152,7 +152,7 @@ class ReviewServiceImplTest {
 
     @Test
     void moderate_removedReview_throws() {
-        // P2-B9: REMOVED lÃ  tráº¡ng thÃ¡i cuá»‘i â€” khÃ´ng cho kiá»ƒm duyá»‡t Ä‘Æ°a ngÆ°á»£c láº¡i.
+        // P2-B9: REMOVED là trạng thái cuối — không cho kiểm duyệt đưa ngược lại.
         Review review = Review.builder().id(1L).status(ReviewStatus.REMOVED)
                 .ticket(usedUpTicket())
                 .customer(User.builder().username("john").build())
@@ -272,5 +272,43 @@ class ReviewServiceImplTest {
         var res = service.resolveReport("mod", 2L, false, "handled");
 
         assertThat(res.getStatus()).isEqualTo(ReportStatus.RESOLVED);
+    }
+
+    @Test
+    void reviewsForModeration_nullStatus_queriesAllReviews() {
+        var pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        Review r = Review.builder().id(1L).status(ReviewStatus.VISIBLE)
+                .customer(User.builder().username("john").build())
+                .gymProfile(GymProfile.builder().id(5L).gymName("Gym A").build())
+                .rating(5).build();
+        when(reviewRepository.findAllByOrderByIdDesc(pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(java.util.List.of(r), pageable, 1));
+        when(mediaService.listForEntities(any(), any(), any())).thenReturn(java.util.Map.of());
+
+        var page = service.reviewsForModeration(null, pageable);
+
+        assertThat(page.getContent()).hasSize(1);
+        assertThat(page.getContent().get(0).getStatus()).isEqualTo(ReviewStatus.VISIBLE);
+        verify(reviewRepository).findAllByOrderByIdDesc(pageable);
+        verify(reviewRepository, never()).findByStatusOrderByIdDesc(any(), any());
+    }
+
+    @Test
+    void reviewsForModeration_withStatus_filtersByStatus() {
+        var pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        Review r = Review.builder().id(2L).status(ReviewStatus.HIDDEN)
+                .customer(User.builder().username("john").build())
+                .gymProfile(GymProfile.builder().id(5L).gymName("Gym A").build())
+                .rating(2).build();
+        when(reviewRepository.findByStatusOrderByIdDesc(ReviewStatus.HIDDEN, pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(java.util.List.of(r), pageable, 1));
+        when(mediaService.listForEntities(any(), any(), any())).thenReturn(java.util.Map.of());
+
+        var page = service.reviewsForModeration(ReviewStatus.HIDDEN, pageable);
+
+        assertThat(page.getContent()).hasSize(1);
+        assertThat(page.getContent().get(0).getStatus()).isEqualTo(ReviewStatus.HIDDEN);
+        verify(reviewRepository).findByStatusOrderByIdDesc(ReviewStatus.HIDDEN, pageable);
+        verify(reviewRepository, never()).findAllByOrderByIdDesc(any());
     }
 }

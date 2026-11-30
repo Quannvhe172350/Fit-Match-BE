@@ -35,6 +35,7 @@ public class LoyaltyServiceImpl implements LoyaltyService {
     private final LoyaltyAccountRepository accountRepository;
     private final LoyaltyTransactionRepository transactionRepository;
     private final UserRepository userRepository;
+    private final jakarta.persistence.EntityManager entityManager;
 
     @Override
     @Transactional
@@ -44,7 +45,7 @@ public class LoyaltyServiceImpl implements LoyaltyService {
                 transactionRepository.findByAccount_IdOrderByIdDesc(account.getId(), pageable),
                 LoyaltyTransactionResponse::of);
         return LoyaltyBalanceResponse.builder()
-                .pointsBalance(account.getPointsBalance())
+                .pointsBalance(Math.max(0, account.getPointsBalance()))
                 .pointValue(POINT_VALUE_VND)
                 .vndPerPoint(VND_PER_POINT)
                 .history(history)
@@ -54,9 +55,16 @@ public class LoyaltyServiceImpl implements LoyaltyService {
     // ---------- mô hình vé ----------
 
     @Override
-    @Transactional
+    @Transactional(readOnly = true)
     public int availablePoints(String username) {
-        return getOrCreate(username).getPointsBalance();
+        return accountRepository.findByUser_Username(username)
+                .map(account -> Math.max(0, account.getPointsBalance()))
+                .orElseGet(() -> {
+                    if (!userRepository.existsByUsername(username)) {
+                        throw new ResourceNotFoundException("User", username);
+                    }
+                    return 0;
+                });
     }
 
     @Override
@@ -97,16 +105,41 @@ public class LoyaltyServiceImpl implements LoyaltyService {
     @Override
     @Transactional
     public void refundToTicket(com.fitmatch.entity.Ticket ticket) {
-        try {
-            Integer points = ticket.getLoyaltyPointsUsed();
-            if (points == null || points <= 0) return;
-            LoyaltyAccount account = lock(getOrCreate(ticket.getCustomer().getUsername()).getId());
-            adjustForTicket(account, LoyaltyTxnType.REFUND, points, ticket.getId(),
-                    "Refunded from cancelled ticket #" + ticket.getId());
-            log.info("Loyalty refunded {} points for cancelled ticket {}", points, ticket.getId());
-        } catch (Exception e) {
-            log.warn("Loyalty refund failed for ticket {}: {}", ticket.getId(), e.getMessage());
+        creditRefundedPoints(ticket, ticket.getLoyaltyPointsUsed());
+    }
+
+    @Override
+    @Transactional
+    public void refundUnusedTicketPoints(com.fitmatch.entity.Ticket ticket, int usedDays) {
+        Integer points = ticket.getLoyaltyPointsUsed();
+        if (points == null || points <= 0 || ticket.getDayCount() <= 0) return;
+        int days = ticket.getDayCount();
+        long unusedDays = Math.max(0, days - Math.max(0, usedDays));
+        creditRefundedPoints(ticket, (int) (points * unusedDays / days));
+    }
+
+    @Override
+    @Transactional
+    public void reconcileEarnedPoints(com.fitmatch.entity.Ticket ticket, BigDecimal remainingBasePaid) {
+        if (ticket.getCustomer() == null) return;
+        var account = accountRepository.findByUser_Username(ticket.getCustomer().getUsername());
+        if (account.isEmpty()) return;
+        LoyaltyAccount locked = lock(account.get().getId());
+        int earned = transactionRepository.findByTicketIdAndType(ticket.getId(), LoyaltyTxnType.EARN).stream()
+                .mapToInt(LoyaltyTransaction::getPoints).sum();
+        int allowed = remainingBasePaid.max(BigDecimal.ZERO).divideToIntegralValue(VND_PER_POINT).intValueExact();
+        if (earned > allowed) {
+            adjustForTicket(locked, LoyaltyTxnType.EARN, allowed - earned, ticket.getId(),
+                    "Reversed earned points for refund of ticket #" + ticket.getId());
         }
+    }
+
+    private void creditRefundedPoints(com.fitmatch.entity.Ticket ticket, Integer points) {
+        if (points == null || points <= 0) return;
+        LoyaltyAccount account = lock(getOrCreate(ticket.getCustomer().getUsername()).getId());
+        adjustForTicket(account, LoyaltyTxnType.REFUND, points, ticket.getId(),
+                "Refunded from ticket #" + ticket.getId());
+        log.info("Loyalty refunded {} points for ticket {}", points, ticket.getId());
     }
 
     // ---------- helpers ----------
@@ -120,14 +153,17 @@ public class LoyaltyServiceImpl implements LoyaltyService {
     }
 
     private LoyaltyAccount lock(Long id) {
-        return accountRepository.lockById(id).orElseThrow();
+        LoyaltyAccount account = accountRepository.lockById(id).orElseThrow();
+        entityManager.flush();
+        entityManager.refresh(account, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        return account;
     }
 
     /** points dương = tăng, âm = giảm; ghi bút toán snapshot số dư. */
     private void adjustForTicket(LoyaltyAccount account, LoyaltyTxnType type, int points,
                                  Long ticketId, String desc) {
         int newBalance = account.getPointsBalance() + points;
-        if (newBalance < 0) {
+        if (newBalance < 0 && type == LoyaltyTxnType.REDEEM) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "Insufficient loyalty balance");
         }
         account.setPointsBalance(newBalance);

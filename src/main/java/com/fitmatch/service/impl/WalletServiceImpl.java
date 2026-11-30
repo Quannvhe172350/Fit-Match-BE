@@ -30,6 +30,7 @@ public class WalletServiceImpl implements WalletService {
 
     private final WalletRepository walletRepository;
     private final WalletTransactionRepository walletTransactionRepository;
+    private final jakarta.persistence.EntityManager entityManager;
     private final WalletCreator walletCreator;
 
     @Override
@@ -158,6 +159,22 @@ public class WalletServiceImpl implements WalletService {
 
     @Override
     @Transactional
+    public void payForTicketFromCustomerWallet(com.fitmatch.entity.Ticket ticket) {
+        BigDecimal amount = ticket.getPayableAmount();
+        positive(amount);
+        getOrCreate(ticket.getGymProfile());
+        Wallet gymWallet = lockGym(ticket.getGymProfile().getId());
+        Wallet customerWallet = walletRepository.lockByUserId(ticket.getCustomer().getId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.INSUFFICIENT_BALANCE, "Số dư ví khả dụng không đủ"));
+        require(customerWallet.getAvailableBalance().compareTo(amount) >= 0, "Số dư ví khả dụng không đủ");
+        customerWallet.setAvailableBalance(customerWallet.getAvailableBalance().subtract(amount));
+        record(customerWallet, WalletTxnType.TICKET_PAYMENT, amount, ticket.getId(), "Paid for ticket from customer wallet");
+        gymWallet.setHeldBalance(gymWallet.getHeldBalance().add(amount));
+        record(gymWallet, WalletTxnType.HOLD, amount, ticket.getId(), "Held ticket funds from customer wallet");
+    }
+
+    @Override
+    @Transactional
     public void refundToCustomerForTicket(Long gymProfileId, User customer, Long ticketId,
                                           BigDecimal amount) {
         positive(amount);
@@ -245,13 +262,20 @@ public class WalletServiceImpl implements WalletService {
      * "Wallet for gym not found", vé kẹt PENDING_PAYMENT và tiền không được giữ.
      */
     private Wallet lockGym(Long gymProfileId) {
-        return walletRepository.lockByGymProfileId(gymProfileId)
-                .orElseThrow(() -> new ResourceNotFoundException("Wallet for gym", gymProfileId));
+        return refreshLockedWallet(walletRepository.lockByGymProfileId(gymProfileId)
+                .orElseThrow(() -> new ResourceNotFoundException("Wallet for gym", gymProfileId)));
     }
 
     private Wallet lock(Wallet wallet) {
-        return walletRepository.lockById(wallet.getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Wallet", wallet.getId()));
+        return refreshLockedWallet(walletRepository.lockById(wallet.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Wallet", wallet.getId())));
+    }
+
+    private Wallet refreshLockedWallet(Wallet wallet) {
+        // The same transaction may post more than one ledger entry to this wallet.
+        entityManager.flush();
+        entityManager.refresh(wallet, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        return wallet;
     }
 
     /**

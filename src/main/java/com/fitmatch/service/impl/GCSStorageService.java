@@ -42,6 +42,10 @@ public class GCSStorageService implements StorageService {
 
     @Override
     public StoredObject put(String objectKey, byte[] content, String contentType) {
+        if (publicRead && objectKey.startsWith("check-ins/")) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "Private check-in images require private storage configuration");
+        }
         BlobInfo blobInfo = BlobInfo.newBuilder(BlobId.of(bucket, objectKey))
                 .setContentType(contentType)
                 // Ảnh là immutable (tên có uuid) nên cho cache dài ở browser/CDN.

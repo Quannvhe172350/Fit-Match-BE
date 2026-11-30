@@ -6,6 +6,7 @@ import com.fitmatch.dto.pt.CertificationRequest;
 import com.fitmatch.dto.pt.CertificationResponse;
 import com.fitmatch.dto.pt.CreateGymPtRequest;
 import com.fitmatch.dto.pt.GymPtResponse;
+import com.fitmatch.dto.pt.PendingPtCertificationResponse;
 import com.fitmatch.dto.pt.PtAssignmentRequest;
 import com.fitmatch.dto.pt.PtAssignmentResponse;
 import com.fitmatch.dto.pt.PtDocumentDto;
@@ -53,9 +54,16 @@ public class GymPtController {
     private final GymPtQualificationService qualificationService;
     private final PtAssignmentService assignmentService;
 
+    @GetMapping("/certifications/pending")
+    public ResponseEntity<ApiResponse<PageResponse<PendingPtCertificationResponse>>> listPendingCertifications(
+            @AuthenticationPrincipal UserDetails userDetails, @PageableDefault(size = 10) Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(
+                qualificationService.listPendingCertifications(userDetails.getUsername(), pageable)));
+    }
+
     @Operation(
             summary = "UC-019 — Tạo PT dưới quyền Gym",
-            description = "Actor: **Gym Operator**. Tạo tài khoản (ROLE_PT) + hồ sơ PT thuộc Gym; PT ACTIVE ngay, không qua platform verification. Lỗi: 409 username/email trùng hoặc Gym chưa APPROVED; 404 chưa có hồ sơ Gym.")
+            description = "Actor: **Gym Operator**. Tạo tài khoản (ROLE_PT) và gửi email xác minh; PT xác minh email trước khi đăng nhập. Lỗi: 409 username/email trùng hoặc Gym chưa APPROVED; 404 chưa có hồ sơ Gym.")
     @PostMapping
     public ResponseEntity<ApiResponse<GymPtResponse>> create(
             @AuthenticationPrincipal UserDetails userDetails,
@@ -208,6 +216,17 @@ public class GymPtController {
         return ResponseEntity.ok(ApiResponse.success(
                 qualificationService.listCertifications(userDetails.getUsername(), ptId)));
     }
+
+    @Operation(summary = "Approve or reject a submitted trainer certificate")
+    @PutMapping("/{ptId}/certifications/{certId}/review")
+    public ResponseEntity<ApiResponse<CertificationResponse>> reviewCertification(
+            @AuthenticationPrincipal UserDetails userDetails, @PathVariable Long ptId,
+            @PathVariable Long certId, @Valid @RequestBody CertificationReview request) {
+        return ResponseEntity.ok(ApiResponse.success(qualificationService.reviewCertification(
+                userDetails.getUsername(), ptId, certId, request.approved())));
+    }
+
+    public record CertificationReview(@jakarta.validation.constraints.NotNull Boolean approved) {}
 
     @Operation(
             summary = "UC-020 — Thêm tài liệu năng lực cho PT",

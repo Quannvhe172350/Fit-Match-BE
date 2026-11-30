@@ -36,7 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 @Tag(name = "D. Customer - Wallet", description = "Ví khách hàng: số dư tiền hoàn, sổ cái, rút tiền (UC-061/062).")
 @SecurityRequirement(name = "bearerAuth")
-@PreAuthorize("isAuthenticated()")
+@PreAuthorize("hasRole('CUSTOMER')")
 public class CustomerWalletController {
 
     private final WalletQueryService walletQueryService;

@@ -7,8 +7,11 @@ import org.springframework.http.HttpStatus;
 public enum ErrorCode {
 
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error"),
+    PAYMENT_WEBHOOK_RETRY(HttpStatus.SERVICE_UNAVAILABLE, "Webhook processing incomplete; retry delivery"),
     VALIDATION_ERROR(HttpStatus.BAD_REQUEST, "Validation failed"),
     BUSINESS_ERROR(HttpStatus.BAD_REQUEST, "Business error"),
+    METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not allowed for this endpoint"),
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported request content type"),
     RESOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "Resource not found"),
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "Unauthorized"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "Forbidden"),

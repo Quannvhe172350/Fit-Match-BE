@@ -33,4 +33,6 @@ public interface PtSlotQueryService {
      */
     List<PtSlotCellDto> grid(Long branchId, Long ptId, LocalDate from, LocalDate to,
                              Integer minutes);
+
+    List<PtSlotCellDto> gridForReschedule(Long branchId, Long ptId, LocalDate date, Integer minutes, Long sessionId);
 }

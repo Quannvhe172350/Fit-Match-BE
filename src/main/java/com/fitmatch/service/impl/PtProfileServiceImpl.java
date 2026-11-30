@@ -34,6 +34,7 @@ public class PtProfileServiceImpl implements PtProfileService {
     private final PtDocumentRepository ptDocumentRepository;
     private final PtCertificationRepository ptCertificationRepository;
     private final UserRepository userRepository;
+    private final com.fitmatch.service.support.PrivateDocumentAccess privateDocuments;
     private final com.fitmatch.service.support.PtAvatarResolver ptAvatarResolver;
 
     @Override
@@ -46,6 +47,7 @@ public class PtProfileServiceImpl implements PtProfileService {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new ResourceNotFoundException("User", username));
 
+        request.getDocuments().forEach(d -> privateDocuments.requireOwnedAttachment(username, d.getFileUrl()));
         PtProfile profile = ptProfileRepository.save(PtProfile.builder()
                 .user(user)
                 .displayName(request.getDisplayName())
@@ -119,6 +121,12 @@ public class PtProfileServiceImpl implements PtProfileService {
         ptProfileRepository.save(profile);
 
         // Thay thế toàn bộ tài liệu cũ bằng bộ mới.
+        var existingUrls = ptDocumentRepository.findByPtProfile_Id(profile.getId()).stream()
+                .map(PtDocument::getFileUrl)
+                .collect(java.util.stream.Collectors.toSet());
+        request.getDocuments().stream()
+                .filter(document -> !existingUrls.contains(document.getFileUrl()))
+                .forEach(document -> privateDocuments.requireOwnedAttachment(username, document.getFileUrl()));
         ptDocumentRepository.deleteByPtProfile_Id(profile.getId());
         List<PtDocument> documents = request.getDocuments().stream()
                 .map(d -> PtDocument.builder()
@@ -144,7 +152,8 @@ public class PtProfileServiceImpl implements PtProfileService {
 
     private List<CertificationResponse> certificationsOf(Long profileId) {
         return ptCertificationRepository.findByPtProfile_Id(profileId).stream()
-                .map(CertificationResponse::of).toList();
+                .filter(cert -> cert.getReviewStatus() == com.fitmatch.common.enums.VerificationStatus.APPROVED)
+                .map(CertificationResponse::publicOf).toList();
     }
 
     /** Lấy hồ sơ PT của chính user, ném 404 nếu chưa nộp. */

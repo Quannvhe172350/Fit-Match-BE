@@ -61,6 +61,10 @@ public class PaymentTransaction extends BaseEntity {
     @JoinColumn(name = "withdrawal_request_id")
     private WithdrawalRequest withdrawalRequest;
 
+    @jakarta.persistence.Version
+    @Column(nullable = false)
+    private long version;
+
     /** Id giao dịch từ Casso — khoá idempotency. */
     @Column(name = "external_id", nullable = false, unique = true, length = 100)
     private String externalId;
@@ -91,7 +95,7 @@ public class PaymentTransaction extends BaseEntity {
 
     /** Lý do bất thường; null khi giao dịch khớp trọn vẹn. */
     @Enumerated(EnumType.STRING)
-    @Column(name = "anomaly", length = 20)
+    @Column(name = "anomaly", length = 32)
     private PaymentTxnAnomaly anomaly;
 
     /** Ghi chú quyết định của Finance khi tất toán giao dịch bất thường. */

@@ -60,11 +60,17 @@ public class TicketDisputeServiceImpl implements TicketDisputeService {
     private final AuditService auditService;
     private final NotificationDispatcher notificationDispatcher;
     private final DisputeWindow disputeWindow;
+    private final jakarta.persistence.EntityManager entityManager;
 
     @Override
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public DisputeResponse open(String username, Long ticketId, Long sessionId, String reason) {
         Ticket ticket = requireParty(username, ticketId);
+        entityManager.refresh(ticket, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (ticket.getGroupClass() != null
+                && ticket.getGroupClass().getState() == com.fitmatch.entity.GroupClass.State.CANCELLED) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Lớp đã hủy, kiểm tra khoản hoàn trong ví");
+        }
         if (!DISPUTABLE_TICKET_STATES.contains(ticket.getStatus())) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Không mở được tranh chấp cho vé ở trạng thái " + ticket.getStatus());
@@ -95,9 +101,6 @@ public class TicketDisputeServiceImpl implements TicketDisputeService {
             }
         }
 
-        // Khoá vé trước khi kiểm tra trùng — chống hai luồng cùng mở tranh chấp
-        // rồi cùng đóng băng quỹ (giữ nguyên cách làm P0-0.5 của mô hình cũ).
-        ticketRepository.lockById(ticketId);
         if (disputeRepository.existsByTicket_IdAndStatusIn(ticketId, OPEN_STATES)) {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Vé này đang có một tranh chấp chưa được giải quyết");

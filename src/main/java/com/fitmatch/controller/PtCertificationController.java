@@ -30,22 +30,20 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/pt/certifications")
 @RequiredArgsConstructor
-@Tag(name = "D. PT Certifications", description = "Chứng chỉ PT. Từ UC-020: Gym quản lý chứng chỉ qua /api/gym/pts/{ptId}/certifications; PT chỉ xem. Các thao tác ghi ở đây DEPRECATED.")
+@Tag(name = "D. PT Certifications", description = "Trainers submit certificates for their gym to review.")
 @SecurityRequirement(name = "bearerAuth")
 @PreAuthorize("hasRole('PT')")
 public class PtCertificationController {
 
     private final PtCertificationService certificationService;
 
-    /** @deprecated UC-020: chứng chỉ do Gym quản lý qua /api/gym/pts/{ptId}/certifications. */
-    @Deprecated
-    @Operation(deprecated = true, summary = "[DISABLED] Thêm chứng chỉ",
-            description = "**410 GONE (UC-020)** — Gym quản lý chứng chỉ PT qua /api/gym/pts/{ptId}/certifications.")
+    @Operation(summary = "Submit a certificate for gym review")
     @PostMapping
     public ResponseEntity<ApiResponse<CertificationResponse>> add(
             @AuthenticationPrincipal UserDetails userDetails,
             @Valid @RequestBody CertificationRequest request) {
-        throw new BusinessException(ErrorCode.LEGACY_ENDPOINT_DISABLED);
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(
+                "Certification submitted", certificationService.add(userDetails.getUsername(), request)));
     }
 
     /** @deprecated UC-020: chứng chỉ do Gym quản lý. */
@@ -71,7 +69,7 @@ public class PtCertificationController {
         throw new BusinessException(ErrorCode.LEGACY_ENDPOINT_DISABLED);
     }
 
-    @Operation(summary = "UC-007 — Liệt kê chứng chỉ của chính mình", description = "Actor: **PT**. Read-only; chứng chỉ do Gym ghi nhận (UC-020).")
+    @Operation(summary = "List the trainer's certificates and review status")
     @GetMapping
     public ResponseEntity<ApiResponse<List<CertificationResponse>>> list(
             @AuthenticationPrincipal UserDetails userDetails) {

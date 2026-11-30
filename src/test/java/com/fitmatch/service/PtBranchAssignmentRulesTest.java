@@ -6,6 +6,7 @@ import com.fitmatch.entity.PtAssignment;
 import com.fitmatch.entity.PtProfile;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.repository.TrainingSessionRepository;
+import com.fitmatch.repository.GroupClassRepository;
 import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.PtAssignmentRepository;
 import com.fitmatch.repository.PtProfileRepository;
@@ -22,7 +23,6 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -39,9 +39,11 @@ class PtBranchAssignmentRulesTest {
     @Mock private GymBranchRepository gymBranchRepository;
     @Mock private TrainingSessionRepository trainingSessionRepository;
     @Mock private PtShiftAssignmentRepository ptShiftAssignmentRepository;
+    @Mock private GroupClassRepository groupClassRepository;
     @InjectMocks private PtAssignmentServiceImpl service;
 
     private void ownedPt() {
+        when(ptProfileRepository.lockById(2L)).thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
         when(ptProfileRepository.findByIdAndGymProfile_User_Username(2L, "gym"))
                 .thenReturn(Optional.of(PtProfile.builder().id(2L).build()));
     }
@@ -82,7 +84,7 @@ class PtBranchAssignmentRulesTest {
     @Test
     void remove_lastBranch_blocked() {
         ownedPt();
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(7L, "gym"))
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
                 .thenReturn(Optional.of(PtAssignment.builder().id(7L)
                         .gymBranch(GymBranch.builder().id(5L).build()).build()));
         when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(1L);
@@ -99,11 +101,9 @@ class PtBranchAssignmentRulesTest {
         ownedPt();
         PtAssignment a = PtAssignment.builder().id(7L)
                 .gymBranch(GymBranch.builder().id(5L).build()).build();
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(7L, "gym"))
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(7L, 2L, "gym"))
                 .thenReturn(Optional.of(a));
         when(ptAssignmentRepository.countByPtProfile_Id(2L)).thenReturn(2L);
-        when(trainingSessionRepository.countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(eq(2L), any(), any()))
-                .thenReturn(0L);
 
         service.remove("gym", 2L, 7L);
 
@@ -115,10 +115,8 @@ class PtBranchAssignmentRulesTest {
     void remove_serviceAssignment_notBlockedByBranchRule() {
         ownedPt();
         PtAssignment a = PtAssignment.builder().id(8L).build();
-        when(ptAssignmentRepository.findByIdAndPtProfile_GymProfile_User_Username(8L, "gym"))
+        when(ptAssignmentRepository.findByIdAndPtProfile_IdAndPtProfile_GymProfile_User_Username(8L, 2L, "gym"))
                 .thenReturn(Optional.of(a));
-        when(trainingSessionRepository.countByPtProfile_IdAndStatusAndSessionDateGreaterThanEqual(eq(2L), any(), any()))
-                .thenReturn(0L);
 
         service.remove("gym", 2L, 8L);
 

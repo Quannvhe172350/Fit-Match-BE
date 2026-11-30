@@ -105,11 +105,9 @@ public class GymLeaveRequestController {
     }
 
     @Operation(summary = "Duyệt đơn xin nghỉ",
-            description = "Actor: **Gym Operator**. Slot trong phạm vi đơn bị vô hiệu ngay. Buổi tập "
-                    + "đã đặt nằm trong phạm vi KHÔNG bị huỷ: PT bị gỡ khỏi buổi, buổi giữ nguyên "
-                    + "SCHEDULED (vé vẫn dùng được cả ngày), và KHÁCH được thông báo để chọn PT thay "
-                    + "thế hoặc nhận hoàn phụ phí PT của ngày đó. "
-                    + "Lỗi: 409 đơn không còn PENDING; 404 đơn không thuộc Gym.")
+            description = "Actor: **Gym Operator**. Đơn được duyệt khi phạm vi nghỉ không trùng buổi PT "
+                    + "đã đặt hoặc lớp nhóm. Duyệt xong, slot trong phạm vi nghỉ bị khóa. "
+                    + "Lỗi: 409 trùng lịch hoặc đơn không còn PENDING; 404 đơn không thuộc Gym.")
     @PostMapping("/leave-requests/{id}/approve")
     public ResponseEntity<ApiResponse<PtLeaveRequestResponse>> approve(
             @AuthenticationPrincipal UserDetails userDetails,

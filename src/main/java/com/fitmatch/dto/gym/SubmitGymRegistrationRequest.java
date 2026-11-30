@@ -28,6 +28,7 @@ public class SubmitGymRegistrationRequest {
     @Size(max = 2000)
     private String description;
 
+    @NotBlank(message = "Gym address is required")
     @Size(max = 255)
     private String address;
 
@@ -37,7 +38,7 @@ public class SubmitGymRegistrationRequest {
     @Size(max = 100)
     private String district;
 
-    /** Số tổng đài của gym — không bắt buộc, nhưng đã điền thì phải gọi được. */
+    @NotBlank(message = "Gym phone number is required")
     @Size(max = 30)
     @com.fitmatch.common.validation.VietnamPhone
     private String phone;

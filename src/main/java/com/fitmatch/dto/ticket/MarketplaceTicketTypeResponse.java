@@ -49,6 +49,7 @@ public class MarketplaceTicketTypeResponse {
      * này là thứ FE cần để dựng liên kết checkout; rỗng nghĩa là không mua được.
      */
     private List<BranchRef> branches;
+    private GroupClassResponse groupClass;
 
     @Getter
     @Builder
@@ -60,25 +61,31 @@ public class MarketplaceTicketTypeResponse {
     }
 
     public static MarketplaceTicketTypeResponse of(TicketType t) {
+        return of(t, null);
+    }
+
+    public static MarketplaceTicketTypeResponse of(TicketType t, GroupClassResponse groupClass) {
         BigDecimal surcharge = t.getPtSurchargePerDay() != null
                 ? t.getPtSurchargePerDay() : BigDecimal.ZERO;
         int days = t.getDayCount() != null ? t.getDayCount() : 1;
 
         return MarketplaceTicketTypeResponse.builder()
                 .id(t.getId())
-                .name(t.getName())
+                .name(groupClass == null ? t.getName() : groupClass.name())
                 .description(t.getDescription())
                 .kind(t.getKind())
                 .dayCount(t.getDayCount())
                 .minutesPerDay(t.getMinutesPerDay())
-                .price(t.getPrice())
+                .price(groupClass == null ? t.getPrice() : groupClass.price())
                 .ptSurchargePerDay(t.getPtSurchargePerDay())
                 .priceWithPt(t.getPrice().add(surcharge.multiply(BigDecimal.valueOf(days))))
                 .gymId(t.getGymProfile().getId())
                 .gymName(t.getGymProfile().getGymName())
                 .gymCity(t.getGymProfile().getCity())
                 .gymDistrict(t.getGymProfile().getDistrict())
+                .groupClass(groupClass)
                 .branches(t.getBranches().stream()
+                        .filter(link -> link.getGymBranch().isActive())
                         .map(MarketplaceTicketTypeResponse::branchRef)
                         .toList())
                 .build();

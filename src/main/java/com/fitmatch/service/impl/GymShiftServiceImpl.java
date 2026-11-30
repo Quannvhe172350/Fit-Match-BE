@@ -14,6 +14,7 @@ import com.fitmatch.repository.GymBranchRepository;
 import com.fitmatch.repository.GymShiftRepository;
 import com.fitmatch.repository.OperatingHourRepository;
 import com.fitmatch.repository.PtShiftAssignmentRepository;
+import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.service.GymShiftService;
 import com.fitmatch.service.support.ShiftConflictFinder;
 import com.fitmatch.service.support.ShiftSlotResolver;
@@ -21,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.DayOfWeek;
 import java.time.Duration;
@@ -31,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +50,7 @@ public class GymShiftServiceImpl implements GymShiftService {
     private final GymBranchRepository branchRepository;
     private final OperatingHourRepository operatingHourRepository;
     private final PtShiftAssignmentRepository shiftAssignmentRepository;
+    private final PtProfileRepository ptProfileRepository;
     private final ShiftSlotResolver slotResolver;
     private final ShiftConflictFinder conflictFinder;
 
@@ -82,7 +86,7 @@ public class GymShiftServiceImpl implements GymShiftService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public GymShiftResponse update(String gymUsername, Long branchId, Long shiftId,
                                    GymShiftRequest request) {
         requireOwnedBranch(gymUsername, branchId);
@@ -94,15 +98,18 @@ public class GymShiftServiceImpl implements GymShiftService {
         boolean timingChanged = !shift.getStartTime().equals(request.getStartTime())
                 || !shift.getEndTime().equals(request.getEndTime())
                 || !shift.getSlotMinutes().equals(request.getSlotMinutes());
-        if (timingChanged) {
-            assertNoBookedSessions(shift, "Không thể đổi giờ của ca");
+        boolean deactivating = shift.isActive() && Boolean.FALSE.equals(request.getActive());
+        Set<DayOfWeek> newDays = toDays(request.getDaysOfWeek());
+        if (timingChanged || deactivating || !newDays.containsAll(shift.daysOfWeekSet())) {
+            assertNoBookedSessions(shift, "Không thể thay đổi ca",
+                    assignment -> timingChanged || deactivating || !newDays.contains(assignment.getWorkDate().getDayOfWeek()));
         }
 
         shift.setName(request.getName().trim());
         shift.setStartTime(request.getStartTime());
         shift.setEndTime(request.getEndTime());
         shift.setSlotMinutes(request.getSlotMinutes());
-        shift.setDaysOfWeek(GymShift.toDaysOfWeek(toDays(request.getDaysOfWeek())));
+        shift.setDaysOfWeek(GymShift.toDaysOfWeek(newDays));
         if (request.getActive() != null) {
             shift.setActive(request.getActive());
         }
@@ -114,11 +121,11 @@ public class GymShiftServiceImpl implements GymShiftService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(String gymUsername, Long branchId, Long shiftId) {
         requireOwnedBranch(gymUsername, branchId);
         GymShift shift = requireShiftOfBranch(shiftId, branchId);
-        assertNoBookedSessions(shift, "Không thể xoá ca");
+        assertNoBookedSessions(shift, "Không thể xoá ca", assignment -> true);
 
         // Dọn phân ca trước: FK từ pt_shift_assignments chặn xoá ca, và để lại
         // dòng phân ca trỏ vào ca đã xoá thì lưới roster vỡ.
@@ -221,9 +228,16 @@ public class GymShiftServiceImpl implements GymShiftService {
         return problems;
     }
 
-    private void assertNoBookedSessions(GymShift shift, String prefix) {
+    private void assertNoBookedSessions(GymShift shift, String prefix, Predicate<PtShiftAssignment> affected) {
         List<PtShiftAssignment> future = shiftAssignmentRepository
-                .findByGymShift_IdAndWorkDateGreaterThanEqual(shift.getId(), LocalDate.now());
+                .findByGymShift_IdAndWorkDateGreaterThanEqual(shift.getId(), LocalDate.now()).stream()
+                .filter(affected).toList();
+        future.stream().map(assignment -> assignment.getPtProfile().getId()).distinct().sorted()
+                .forEach(ptProfileRepository::lockById);
+        if (future.stream().anyMatch(assignment -> conflictFinder.hasGroupClassInShift(
+                assignment.getPtProfile().getId(), assignment.getWorkDate(), shift))) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, prefix + ": ca đang có lớp nhóm");
+        }
         List<TrainingSession> conflicts = conflictFinder.sessionsInAssignments(future);
         if (!conflicts.isEmpty()) {
             throw new BusinessException(ErrorCode.INVALID_STATE,

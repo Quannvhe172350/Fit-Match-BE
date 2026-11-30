@@ -94,6 +94,7 @@ public class UserServiceImpl implements UserService {
             }
             user.setEmail(request.getEmail());
             user.setEmailVerified(false);
+            user.setTokenVersion(user.getTokenVersion() + 1);
         }
 
         if (request.getPhone() != null) user.setPhone(request.getPhone());
@@ -108,7 +109,7 @@ public class UserServiceImpl implements UserService {
         if (ec != null) {
             if (ec.getName() != null) user.setEmergencyContactName(ec.getName());
             if (ec.getRelationship() != null) user.setEmergencyContactRelationship(ec.getRelationship());
-            if (ec.getPhone() != null) user.setEmergencyContactPhone(ec.getPhone());
+            if (ec.getPhone() != null) user.setEmergencyContactPhone(ec.getPhone().isEmpty() ? null : ec.getPhone().strip());
         }
 
         FitnessPreferencesDto fp = request.getFitnessPreferences();

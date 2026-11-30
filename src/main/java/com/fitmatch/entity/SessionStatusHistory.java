@@ -50,6 +50,6 @@ public class SessionStatusHistory extends BaseEntity {
     @Column(name = "to_status", nullable = false, length = 30)
     private SessionStatus toStatus;
 
-    @Column(length = 500)
+    @Column(length = 1000)
     private String reason;
 }

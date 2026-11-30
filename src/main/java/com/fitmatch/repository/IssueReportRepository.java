@@ -19,4 +19,12 @@ public interface IssueReportRepository extends JpaRepository<IssueReport, Long> 
 
     /** V94: số báo cáo vấn đề còn mở — nguồn của chấm đỏ trên menu admin. */
     long countByStatus(ReportStatus status);
+
+    @org.springframework.data.jpa.repository.Query("""
+            select count(r) from IssueReport r where
+                (r.targetType = com.fitmatch.common.enums.IssueTargetType.PT and r.targetId = :ptId)
+                or (r.targetType = com.fitmatch.common.enums.IssueTargetType.BOOKING and r.targetId in
+                    (select s.ticket.id from TrainingSession s where s.ptProfile.id = :ptId))
+            """)
+    long countIncidentsForPt(@org.springframework.data.repository.query.Param("ptId") Long ptId);
 }

@@ -30,6 +30,9 @@ public class CustomUserDetailsService implements UserDetailsService {
         if (user.getStatus() != UserStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "Account is " + user.getStatus().name().toLowerCase());
         }
+        if (!user.isEmailVerified()) {
+            throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED);
+        }
 
         return new AuthUserDetails(
                 user.getUsername(),

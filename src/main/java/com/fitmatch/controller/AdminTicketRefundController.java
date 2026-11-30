@@ -46,6 +46,33 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminTicketRefundController {
 
     private final TicketRefundService refundService;
+    private final com.fitmatch.service.SessionPtCancellationService cancellationService;
+
+    @GetMapping("/pt-extensions")
+    public ResponseEntity<ApiResponse<PageResponse<com.fitmatch.dto.ticket.SessionPtCancellationDto>>> extensions(
+            @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(cancellationService.extensionRequests(pageable)));
+    }
+
+    @Getter
+    @Setter
+    public static class ExtensionDecision {
+        private boolean approved;
+        @jakarta.validation.constraints.Min(0)
+        @jakarta.validation.constraints.Max(366)
+        private int days;
+        @NotBlank
+        @Size(max = 1000)
+        private String note;
+    }
+
+    @PostMapping("/pt-extensions/{id}/decision")
+    public ResponseEntity<ApiResponse<com.fitmatch.dto.ticket.SessionPtCancellationDto>> decideExtension(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody ExtensionDecision request) {
+        return ResponseEntity.ok(ApiResponse.success(cancellationService.decideExtension(id,
+                request.isApproved(), request.getDays(), request.getNote(), user.getUsername())));
+    }
 
     @Getter
     @Setter
