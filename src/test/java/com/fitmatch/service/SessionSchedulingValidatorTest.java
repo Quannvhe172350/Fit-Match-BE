@@ -226,7 +226,7 @@ class SessionSchedulingValidatorTest {
                 .hasMessageContaining("đã có một ngày tập vào");
     }
 
-    /** Mốc huỷ/đổi là 00:00 ngày tập — hôm nay là ngày tập thì đã khoá. */
+    /** Buổi tự tập dùng cả ngày, nên 00:00 là giờ bắt đầu dùng để tính hạn. */
     @Test
     void reschedule_sessionIsToday_rejected() {
         assertThatThrownBy(() -> validator.assertReschedulable(
@@ -234,6 +234,25 @@ class SessionSchedulingValidatorTest {
                 session(TODAY, SessionStatus.SCHEDULED), TODAY.plusDays(5), TODAY))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("quá hạn đổi lịch");
+    }
+
+    @Test
+    void reschedule_sameDayExactlyTwelveHoursBeforePtStart_isAllowed() {
+        var ticket = ticket(TicketKind.PACKAGE, 10, TicketStatus.ACTIVE);
+        var session = session(TODAY, SessionStatus.SCHEDULED);
+        session.setPtSlotStart(LocalTime.of(17, 0));
+
+        validator.assertReschedulable(ticket, session, TODAY, TODAY.atTime(5, 0));
+    }
+
+    @Test
+    void reschedule_lessThanTwelveHoursBeforePtStart_isRejected() {
+        var ticket = ticket(TicketKind.DAY, 1, TicketStatus.ACTIVE);
+        var session = session(TODAY, SessionStatus.SCHEDULED);
+        session.setPtSlotStart(LocalTime.of(17, 0));
+
+        assertThatThrownBy(() -> validator.assertReschedulable(ticket, session, TODAY, TODAY.atTime(5, 1)))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("12 giờ");
     }
 
     @Test

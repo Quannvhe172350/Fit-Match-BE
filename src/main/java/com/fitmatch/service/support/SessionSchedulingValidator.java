@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -39,12 +40,14 @@ import java.util.Set;
  * biết giờ giấc — gym còn cả ngày để mở cửa. Không tái lập ràng buộc "buổi tập
  * phải nằm trong giờ mở cửa": vé tính theo NGÀY, không theo khung giờ.
  *
- * <p>Hai mốc thời gian: 00:00 của ngày tập (ngày đã tới thì không dời/huỷ được)
- * và giờ đóng cửa của hôm nay (đặt cho hôm nay).
+ * <p>Đổi lịch cần báo trước ít nhất 12 giờ, tính từ giờ bắt đầu buổi gốc.
  */
 @Component
 @RequiredArgsConstructor
 public class SessionSchedulingValidator {
+
+    public static final ZoneId SCHEDULING_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final int RESCHEDULE_NOTICE_HOURS = 12;
 
     /**
      * Buổi còn chiếm một ngày của vé. Chỉ {@code CANCELLED} (huỷ kéo theo khi
@@ -143,7 +146,7 @@ public class SessionSchedulingValidator {
      * nghĩa — vé vốn có giá trị cả ngày).
      */
     public void assertReschedulable(Ticket ticket, TrainingSession session, LocalDate newDate) {
-        assertReschedulable(ticket, session, newDate, LocalDateTime.now());
+        assertReschedulable(ticket, session, newDate, LocalDateTime.now(SCHEDULING_ZONE));
     }
 
     /** Xem {@link #assertSchedulable(Ticket, List, LocalDate)} về việc quy đầu ngày. */
@@ -155,6 +158,14 @@ public class SessionSchedulingValidator {
     /** Dời sang HÔM NAY cũng phải trước giờ đóng cửa — cùng luật với đặt mới. */
     public void assertReschedulable(Ticket ticket, TrainingSession session,
                                     LocalDate newDate, LocalDateTime now) {
+        assertReschedulable(ticket, session, newDate, now, session.getGymBranch());
+    }
+
+    public void assertReschedulable(Ticket ticket, TrainingSession session, LocalDate newDate,
+                                    LocalDateTime now, com.fitmatch.entity.GymBranch branch) {
+        if (branch == null) {
+            branch = ticket.getGymBranch();
+        }
         LocalDate today = now.toLocalDate();
         List<String> reasons = new ArrayList<>(ticketIssues(ticket, now));
 
@@ -169,9 +180,16 @@ public class SessionSchedulingValidator {
         if (session.getStatus() != SessionStatus.SCHEDULED) {
             reasons.add("Buổi tập không còn ở trạng thái đặt trước (hiện: " + session.getStatus() + ")");
         }
-        // Mốc 00:00 ngày tập: ngày tập đã tới (hoặc đã qua) thì khoá.
-        if (!session.getSessionDate().isAfter(today)) {
-            reasons.add("Đã quá hạn đổi lịch (hạn là 00:00 ngày " + session.getSessionDate() + ")");
+        if (session.getCheckedInAt() != null || session.getCheckedOutAt() != null) {
+            reasons.add("Buổi tập đã điểm danh, không thể dời lịch");
+        }
+        var settlement = ticket.getSettlementStatus();
+        if (settlement != com.fitmatch.common.enums.SettlementStatus.HELD
+                && settlement != com.fitmatch.common.enums.SettlementStatus.NONE) {
+            reasons.add("Vé đang được xử lý thanh toán, không thể dời lịch");
+        }
+        if (hasMissedRescheduleDeadline(session, now)) {
+            reasons.add("Đã quá hạn đổi lịch. Cần dời lịch trước giờ bắt đầu buổi tập ít nhất 12 giờ");
         }
         if (newDate.isBefore(today)) {
             reasons.add("Không thể dời sang ngày đã qua: " + newDate);
@@ -180,9 +198,24 @@ public class SessionSchedulingValidator {
             reasons.add("Ngày " + newDate + " vượt quá hạn dùng của vé ("
                     + ticket.getExpiresAt().toLocalDate() + ")");
         }
-        closedTodayIssue(ticket, newDate, now).ifPresent(reasons::add);
+        closedTodayIssue(branch, newDate, now).ifPresent(reasons::add);
+        if (branch != null && session.getGymBranch() != null
+                && !branch.getId().equals(session.getGymBranch().getId()) && !newDate.equals(today)) {
+            var hours = operatingHourRepository.findByGymBranch_IdOrderByDayOfWeek(branch.getId());
+            if (!hours.isEmpty() && hours.stream().noneMatch(hour ->
+                    Objects.equals(hour.getDayOfWeek(), newDate.getDayOfWeek().getValue()) && !hour.isClosed())) {
+                reasons.add("Chi nhánh nghỉ vào ngày đã chọn");
+            }
+        }
 
         reject(reasons);
+    }
+
+    public static boolean hasMissedRescheduleDeadline(TrainingSession session, LocalDateTime now) {
+        LocalTime start = session.getPtSlotStart();
+        LocalDateTime originalStart = LocalDateTime.of(
+                session.getSessionDate(), start == null ? LocalTime.MIDNIGHT : start);
+        return now.isAfter(originalStart.minusHours(RESCHEDULE_NOTICE_HOURS));
     }
 
     /**
@@ -195,11 +228,15 @@ public class SessionSchedulingValidator {
      * Đã khai mà thiếu đúng thứ trong tuần đó thì mới là nghỉ.
      */
     private Optional<String> closedTodayIssue(Ticket ticket, LocalDate date, LocalDateTime now) {
-        if (!date.equals(now.toLocalDate()) || ticket.getGymBranch() == null) {
+        return closedTodayIssue(ticket.getGymBranch(), date, now);
+    }
+
+    private Optional<String> closedTodayIssue(com.fitmatch.entity.GymBranch branch, LocalDate date, LocalDateTime now) {
+        if (!date.equals(now.toLocalDate()) || branch == null) {
             return Optional.empty();
         }
         List<OperatingHour> hours = operatingHourRepository
-                .findByGymBranch_IdOrderByDayOfWeek(ticket.getGymBranch().getId());
+                .findByGymBranch_IdOrderByDayOfWeek(branch.getId());
         if (hours.isEmpty()) {
             return Optional.empty();
         }
@@ -215,6 +252,16 @@ public class SessionSchedulingValidator {
                     + ") — vui lòng chọn ngày khác");
         }
         return Optional.empty();
+    }
+
+    public void assertReplacementDate(Ticket ticket, LocalDate date, LocalDateTime now) {
+        List<String> reasons = new ArrayList<>(ticketIssues(ticket, now));
+        if (date.isBefore(now.toLocalDate())
+                || (ticket.getExpiresAt() != null && date.isAfter(ticket.getExpiresAt().toLocalDate()))) {
+            reasons.add("Chọn ngày đặt bù trong hạn sử dụng vé");
+        }
+        closedTodayIssue(ticket, date, now).ifPresent(reasons::add);
+        reject(reasons);
     }
 
     /** Điều kiện chung: vé dùng được và phòng gym còn nhận khách. */

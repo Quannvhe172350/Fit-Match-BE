@@ -39,6 +39,12 @@ public class ShiftConflictFinder {
                 .toList();
     }
 
+    public boolean hasGroupClassInShift(Long ptId, LocalDate date, GymShift shift) {
+        return sessionRepository.occupyingGroupClasses(List.of(ptId), date, date).stream()
+                .anyMatch(group -> group.getGymBranch().getId().equals(shift.getGymBranch().getId())
+                        && touchesShift(group.getStartTime(), group.getEndTime(), shift));
+    }
+
     /** Buổi SCHEDULED vướng cả một lô phân ca — dùng khi xoá ca hoặc gỡ nhiều ngày. */
     public List<TrainingSession> sessionsInAssignments(Collection<PtShiftAssignment> assignments) {
         List<TrainingSession> found = new ArrayList<>();

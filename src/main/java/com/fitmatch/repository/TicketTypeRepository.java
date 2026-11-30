@@ -2,15 +2,20 @@ package com.fitmatch.repository;
 
 import com.fitmatch.common.enums.CatalogStatus;
 import com.fitmatch.common.enums.TicketKind;
+import com.fitmatch.entity.GroupClass;
 import com.fitmatch.entity.TicketType;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,9 +24,26 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
 
     Page<TicketType> findByGymProfile_User_Username(String username, Pageable pageable);
 
+    @Query("""
+            select t from TicketType t where t.gymProfile.id = :gymProfileId
+              and not exists (select 1 from GroupClass g where g.ticketType = t)
+            order by t.id desc
+            """)
     List<TicketType> findByGymProfile_IdOrderByIdDesc(Long gymProfileId);
 
+    @Query("""
+            select t from TicketType t where t.id = :id and t.gymProfile.user.username = :username
+              and not exists (select 1 from GroupClass g where g.ticketType = t)
+            """)
     Optional<TicketType> findByIdAndGymProfile_User_Username(Long id, String username);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from TicketType t where t.id = :id and t.gymProfile.user.username = :username")
+    Optional<TicketType> lockOwned(@Param("id") Long id, @Param("username") String username);
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select t from TicketType t where t.id = :id")
+    Optional<TicketType> lockForScheduling(@Param("id") Long id);
 
     /**
      * Marketplace: vé đang bán tại một chi nhánh. Đi qua bảng nối nên phải
@@ -73,4 +95,77 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
                                   @Param("minPrice") BigDecimal minPrice,
                                   @Param("maxPrice") BigDecimal maxPrice,
                                   Pageable pageable);
+
+    String OPEN_GROUP = """
+            c.state = com.fitmatch.entity.GroupClass.State.OPEN
+            and (c.classDate > :date or (c.classDate = :date and c.startTime > :time))
+            and branch.active = true and pt.active = true
+            and pt.status = com.fitmatch.common.enums.PtStatus.ACTIVE
+            and exists (select 1 from PtAssignment a where a.ptProfile = pt and a.gymBranch = branch)
+            """;
+
+    String MARKETPLACE_CATALOG_MATCHES = """
+            from TicketType t
+            join t.gymProfile g
+            left join GroupClass c on c.ticketType = t
+            left join c.gymBranch branch
+            left join c.ptProfile pt
+            where g.active = true
+              and g.verificationStatus = com.fitmatch.common.enums.VerificationStatus.APPROVED
+              and (
+                (:includeTickets = true and c.id is null and t.active = true
+                 and t.status = com.fitmatch.common.enums.CatalogStatus.PUBLISHED
+                 and (:ticketKind is null or t.kind = :ticketKind)
+                 and (:branchId is null or exists (
+                       select 1 from TicketTypeBranch link where link.ticketType = t
+                         and link.gymBranch.id = :branchId and link.gymBranch.active = true)))
+                or
+                (:includeGroups = true and (:branchId is null or branch.id = :branchId)
+                 and
+            """ + OPEN_GROUP + """
+                )
+              )
+              and (:city is null or g.city = :city)
+              and (:district is null or g.district = :district)
+              and (:minPrice is null or coalesce(c.seatPrice, t.price) >= :minPrice)
+              and (:maxPrice is null or coalesce(c.seatPrice, t.price) <= :maxPrice)
+              and (:keyword is null
+                   or lower(coalesce(c.className, t.name)) like lower(concat('%', :keyword, '%'))
+                   or lower(g.gymName) like lower(concat('%', :keyword, '%')))
+            """;
+
+    @Query(value = """
+            select t as ticketType, c as groupClass, coalesce(c.seatPrice, t.price) as catalogPrice
+            """ + MARKETPLACE_CATALOG_MATCHES,
+            countQuery = "select count(t) " + MARKETPLACE_CATALOG_MATCHES)
+    Page<CatalogEntry> searchMarketplaceCatalog(boolean includeTickets, boolean includeGroups, TicketKind ticketKind,
+            String keyword, String city, String district, Long branchId, BigDecimal minPrice, BigDecimal maxPrice,
+            LocalDate date, LocalTime time, Pageable pageable);
+
+    @Query("""
+            select distinct branch.id as id, branch.name as name, g.gymName as gymName
+            from GroupClass c
+            join c.gymBranch branch
+            join branch.gymProfile g
+            join c.ptProfile pt
+            where g.active = true
+              and g.verificationStatus = com.fitmatch.common.enums.VerificationStatus.APPROVED
+              and (:city is null or g.city = :city)
+              and (:district is null or g.district = :district)
+              and
+            """ + OPEN_GROUP + """
+            order by g.gymName, branch.name, branch.id
+            """)
+    List<CatalogBranch> listGroupCatalogBranches(String city, String district, LocalDate date, LocalTime time);
+
+    interface CatalogEntry {
+        TicketType getTicketType();
+        GroupClass getGroupClass();
+    }
+
+    interface CatalogBranch {
+        Long getId();
+        String getName();
+        String getGymName();
+    }
 }

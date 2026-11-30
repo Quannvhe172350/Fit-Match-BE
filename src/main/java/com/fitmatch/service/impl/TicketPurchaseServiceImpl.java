@@ -35,6 +35,7 @@ import com.fitmatch.service.LoyaltyService;
 import com.fitmatch.service.PaymentService;
 import com.fitmatch.service.TicketPurchaseService;
 import com.fitmatch.service.VoucherService;
+import com.fitmatch.service.WalletService;
 import com.fitmatch.service.support.TicketLifecycle;
 import com.fitmatch.service.support.TicketPaymentHandler;
 import com.fitmatch.service.support.TicketPriceCalculator;
@@ -45,12 +46,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -70,10 +73,13 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
     private final VoucherService voucherService;
     private final LoyaltyService loyaltyService;
     private final PaymentService paymentService;
+    private final com.fitmatch.repository.PaymentOrderRepository paymentOrders;
+    private final jakarta.persistence.EntityManager entityManager;
     private final TicketLifecycle ticketLifecycle;
     private final TicketPaymentHandler ticketPaymentHandler;
     private final TicketPromotionReleaser ticketPromotionReleaser;
     private final com.fitmatch.service.support.DisputeWindow disputeWindow;
+    private final WalletService walletService;
 
     @Override
     @Transactional(readOnly = true)
@@ -128,15 +134,32 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketPurchaseResponse purchase(String customerUsername, TicketQuoteRequest request) {
-        User customer = userRepository.findByUsername(customerUsername)
+        String walletPaymentKey = Objects.toString(request.getWalletPaymentKey(), null);
+        BigDecimal expectedWalletAmount = request.getExpectedWalletAmount();
+        if ((walletPaymentKey == null) != (expectedWalletAmount == null)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Thiếu mã hoặc số tiền xác nhận thanh toán bằng ví");
+        }
+        boolean useWallet = walletPaymentKey != null;
+        User customer = (useWallet ? userRepository.lockByUsername(customerUsername) : userRepository.findByUsername(customerUsername))
                 .orElseThrow(() -> new ResourceNotFoundException("User", customerUsername));
+        if (useWallet) {
+            var duplicate = ticketRepository.findByCustomer_IdAndWalletPaymentKey(customer.getId(), walletPaymentKey);
+            if (duplicate.isPresent()) {
+                Ticket existing = duplicate.get();
+                if (!existing.getGymBranch().getId().equals(request.getBranchId())
+                        || !existing.getTicketType().getId().equals(request.getTicketTypeId())
+                        || existing.isWithPt() != request.isWithPt()
+                        || existing.getPayableAmount().compareTo(expectedWalletAmount) != 0) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "Mã thanh toán ví đã được dùng cho yêu cầu khác");
+                }
+                return TicketPurchaseResponse.builder().ticket(TicketResponse.of(existing)).build();
+            }
+        }
         TicketType type = requireOnSale(request.getTicketTypeId(), request.getBranchId());
         GymBranch branch = gymBranchRepository.findById(request.getBranchId())
                 .orElseThrow(() -> new ResourceNotFoundException("Gym branch", request.getBranchId()));
-        assertGymOpen(type);
-
         // Ở đây voucher sai thì PHẢI ném lỗi (khác /quote): khách đã bấm mua nên
         // im lặng bỏ mã đồng nghĩa với thu nhiều hơn số họ vừa nhìn thấy.
         Voucher voucher = hasText(request.getVoucherCode())
@@ -146,6 +169,9 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
 
         List<GymService> services = resolveServices(type, request.getServiceIds());
         TicketPricing pricing = price(type, request.isWithPt(), voucher, availablePoints, services);
+        if (useWallet && pricing.payableAmount().compareTo(expectedWalletAmount) != 0) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Giá vé đã thay đổi. Vui lòng kiểm tra số tiền mới trước khi thanh toán");
+        }
 
         Ticket ticket = Ticket.builder()
                 .customer(customer)
@@ -162,6 +188,7 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
                 .ptSurchargePerDay(request.isWithPt() ? type.getPtSurchargePerDay() : null)
                 .voucher(voucher)
                 .status(TicketStatus.PENDING_PAYMENT)
+                .walletPaymentKey(walletPaymentKey)
                 .expiresAt(expiryOf(type.getKind()))
                 .build();
         priceCalculator.applyTo(ticket, pricing);
@@ -176,12 +203,20 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
                     .build());
         }
         ticket = ticketRepository.save(ticket);
+        if (useWallet) {
+            walletService.payForTicketFromCustomerWallet(ticket);
+        }
 
         // Tiêu điểm/voucher NGAY tại lúc mua, trước khi tiền về — giữ nguyên cách
         // làm của mô hình cũ. Vé huỷ vì quá hạn thanh toán sẽ được hoàn lại qua
         // TicketPromotionReleaser.
         voucherService.consumeForTicket(ticket);
         loyaltyService.consumeForTicket(ticket);
+
+        if (useWallet) {
+            ticketPaymentHandler.onWalletPaymentConfirmed(ticket);
+            return TicketPurchaseResponse.builder().ticket(TicketResponse.of(ticket)).build();
+        }
 
         if (ticket.getPayableAmount().compareTo(BigDecimal.ZERO) <= 0) {
             ticketPaymentHandler.onFullyDiscounted(ticket);
@@ -262,6 +297,12 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
     @Transactional
     public TicketResponse cancelUnpaid(String customerUsername, Long ticketId) {
         Ticket ticket = requireOwned(customerUsername, ticketId);
+        if (ticket.getStatus() == TicketStatus.PENDING_PAYMENT) {
+            var order = paymentOrders.findByTicket_Id(ticketId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Payment order for ticket", ticketId));
+            entityManager.refresh(order, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            entityManager.refresh(ticket, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        }
         // Chỉ vé chưa trả tiền mới huỷ thẳng được; vé đã ACTIVE phải đi đường
         // yêu cầu hoàn tiền để admin quyết mức hoàn (câu 11).
         if (ticket.getStatus() != TicketStatus.PENDING_PAYMENT) {
@@ -306,6 +347,9 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
         if (serviceIds == null || serviceIds.isEmpty()) {
             return List.of();
         }
+        if (serviceIds.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Danh sách dịch vụ có mã không hợp lệ");
+        }
         return new LinkedHashSet<>(serviceIds).stream()
                 .map(id -> {
                     GymService service = gymServiceRepository.findById(id)
@@ -343,6 +387,12 @@ public class TicketPurchaseServiceImpl implements TicketPurchaseService {
             throw new BusinessException(ErrorCode.INVALID_STATE,
                     "Loại vé này không được bán tại chi nhánh đã chọn");
         }
+        GymBranch branch = gymBranchRepository.findById(branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Gym branch", branchId));
+        if (!branch.isActive()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "Chi nhánh đã ngừng hoạt động");
+        }
+        assertGymOpen(type);
         return type;
     }
 

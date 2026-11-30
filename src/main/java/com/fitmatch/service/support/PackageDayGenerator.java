@@ -1,6 +1,7 @@
 package com.fitmatch.service.support;
 
 import com.fitmatch.common.enums.ErrorCode;
+import com.fitmatch.entity.PlatformTicketConfig;
 import com.fitmatch.exception.BusinessException;
 import org.springframework.stereotype.Component;
 
@@ -25,6 +26,10 @@ public class PackageDayGenerator {
         }
         if (dayCount <= 0) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "dayCount must be positive");
+        }
+        if (dayCount > PlatformTicketConfig.MAX_PACKAGE_DAYS) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số ngày của gói vượt giới hạn "
+                    + PlatformTicketConfig.MAX_PACKAGE_DAYS + ".");
         }
         List<LocalDate> days = new ArrayList<>(dayCount);
         for (int i = 0; i < dayCount; i++) {

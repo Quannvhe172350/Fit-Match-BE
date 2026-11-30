@@ -10,12 +10,15 @@ import org.springframework.data.domain.Pageable;
 import java.time.LocalDate;
 import java.util.List;
 
-/**
- * Phía Gym trong mô hình vé: xem lịch, xem vé đã bán, xác nhận buổi có PT.
- * Cố ý KHÔNG có duyệt / từ chối / gán PT / dời lịch / huỷ — gym không can thiệp
- * vào lịch của khách nữa (quyết định #7).
- */
+/** Lịch, vé đã bán và thao tác trên buổi tập thuộc phòng gym. */
 public interface GymTicketService {
+
+    TrainingSessionResponse acknowledge(String gymUsername, Long sessionId);
+
+    TrainingSessionResponse cancel(String gymUsername, Long sessionId, String reason);
+
+    TrainingSessionResponse reassignPt(String gymUsername, Long sessionId,
+            com.fitmatch.dto.ticket.UpdateSessionPtRequest request);
 
     /** Lịch đã gom theo ngày cho đúng khoảng đang xem. */
     List<GymCalendarDayResponse> calendar(String gymUsername, Long branchId, LocalDate from, LocalDate to);

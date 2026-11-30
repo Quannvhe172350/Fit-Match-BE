@@ -32,6 +32,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class TicketTypePricingTest {
     @Mock private TicketTypeRepository tickets;
+    @Mock private com.fitmatch.repository.TrainingSessionRepository sessions;
     @Mock private GymBranchRepository branches;
     @Mock private GymProfileResolver gyms;
     @Mock private SystemConfigService configs;
@@ -40,7 +41,7 @@ class TicketTypePricingTest {
 
     @BeforeEach
     void setUp() {
-        service = new TicketTypeServiceImpl(tickets, branches, gyms, new GymPricingPolicy(configs));
+        service = new TicketTypeServiceImpl(tickets, branches, gyms, new GymPricingPolicy(configs), sessions);
         lenient().when(configs.findLong(GymPricingPolicy.MAX_TICKET_PRICE_KEY)).thenReturn(1_000_000L);
         lenient().when(configs.findLong(GymPricingPolicy.MAX_PT_SURCHARGE_KEY)).thenReturn(200_000L);
     }
@@ -55,7 +56,6 @@ class TicketTypePricingTest {
         var type = TicketType.builder().id(3L).gymProfile(gym).name("Tên cũ")
                 .kind(TicketKind.DAY).dayCount(1).status(CatalogStatus.HIDDEN).active(false)
                 .price(new BigDecimal(price)).ptSurchargePerDay(new BigDecimal(pt)).build();
-        when(tickets.findByIdAndGymProfile_User_Username(3L, "gym")).thenReturn(Optional.of(type));
         return type;
     }
 
@@ -81,6 +81,7 @@ class TicketTypePricingTest {
     @CsvSource({"1000001, 0", "1000000, 200001"})
     void updateRejectsBeforeMutatingExistingTicket(String price, String pt) {
         var type = existing("500000", "100000");
+        when(tickets.findByIdAndGymProfile_User_Username(3L, "gym")).thenReturn(Optional.of(type));
         assertThatThrownBy(() -> service.update("gym", 3L, request(price, pt))).isInstanceOf(BusinessException.class);
         assertThat(type.getName()).isEqualTo("Tên cũ");
         assertThat(type.getPrice()).isEqualByComparingTo("500000");
@@ -91,6 +92,7 @@ class TicketTypePricingTest {
     @CsvSource({"1000001, 0", "1000000, 200001"})
     void oldPricesCannotBeRepublishedAboveNewLimits(String price, String pt) {
         var type = existing(price, pt);
+        when(tickets.lockOwned(3L, "gym")).thenReturn(Optional.of(type));
         assertThatThrownBy(() -> service.updateCatalogStatus("gym", 3L, CatalogStatus.PUBLISHED))
                 .isInstanceOf(BusinessException.class);
         assertThat(type.getStatus()).isEqualTo(CatalogStatus.HIDDEN);
@@ -99,9 +101,24 @@ class TicketTypePricingTest {
 
     @Test
     void aboveLimitTicketsCanStillBeArchived() {
-        existing("2000000", "300000");
+        when(tickets.lockOwned(3L, "gym")).thenReturn(Optional.of(existing("2000000", "300000")));
         when(tickets.save(any())).thenAnswer(inv -> inv.getArgument(0));
         assertThat(service.updateCatalogStatus("gym", 3L, CatalogStatus.ARCHIVED).getStatus())
                 .isEqualTo(CatalogStatus.ARCHIVED);
+    }
+
+    @Test
+    void cannotHideOrArchiveWhenScheduledBookingsExist() {
+        var type = existing("500000", "100000");
+        type.setStatus(CatalogStatus.PUBLISHED);
+        when(tickets.lockOwned(3L, "gym")).thenReturn(Optional.of(type));
+        when(sessions.existsByTicket_TicketType_IdAndStatus(3L, com.fitmatch.common.enums.SessionStatus.SCHEDULED))
+                .thenReturn(true);
+
+        assertThatThrownBy(() -> service.deactivate("gym", 3L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.updateCatalogStatus("gym", 3L, CatalogStatus.ARCHIVED))
+                .isInstanceOf(BusinessException.class);
+        assertThat(type.getStatus()).isEqualTo(CatalogStatus.PUBLISHED);
+        verify(tickets, never()).save(any());
     }
 }

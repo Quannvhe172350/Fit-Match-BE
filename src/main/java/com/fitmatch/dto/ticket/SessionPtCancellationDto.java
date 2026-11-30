@@ -13,14 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 
-/**
- * Quyết định §4.1 nhìn từ phía KHÁCH: buổi tập mất PT vì đơn nghỉ được duyệt,
- * và khách còn phải chọn — đổi PT khác, hay nhận hoàn phụ phí PT của ngày đó.
- *
- * <p>{@code estimatedRefund} tính tại thời điểm đọc chứ không lưu: khách phải
- * thấy con số trước khi bấm, và số đó phụ thuộc phần đã hoàn lẻ trước đó của
- * cùng một vé.
- */
+/** Lượt PT được trả lại cùng ca gốc, đề xuất thay thế và kết quả xem xét gia hạn. */
 @Getter
 @Setter
 @Builder
@@ -30,6 +23,10 @@ public class SessionPtCancellationDto {
 
     private Long id;
     private Long sessionId;
+    private Long ticketId;
+    private Long branchId;
+    private Integer minutesPerDay;
+    private LocalDateTime ticketExpiresAt;
     private LocalDate sessionDate;
 
     private Long formerPtProfileId;
@@ -46,13 +43,30 @@ public class SessionPtCancellationDto {
     private BigDecimal refundAmount;
 
     private LocalDateTime resolvedAt;
+    private LocalDateTime cancelledAt;
+    private String reason;
+    private Boolean lateCancellation;
+    private LocalDate proposedDate;
+    private LocalTime proposedSlotStart;
+    private String extensionStatus;
+    private String extensionReason;
+    private Integer extensionDays;
+    private String extensionDecision;
+    private String extensionReviewedBy;
+    private LocalDateTime extensionReviewedAt;
+    private String responsibleParty;
+    private String customerName;
 
     public static SessionPtCancellationDto of(SessionPtCancellation c, BigDecimal estimatedRefund) {
         return SessionPtCancellationDto.builder()
                 .id(c.getId())
                 .sessionId(c.getTrainingSession() != null ? c.getTrainingSession().getId() : null)
-                .sessionDate(c.getTrainingSession() != null
-                        ? c.getTrainingSession().getSessionDate() : null)
+                .ticketId(c.getTrainingSession().getTicket().getId())
+                .branchId(c.getTrainingSession().getGymBranch().getId())
+                .minutesPerDay(c.getTrainingSession().requiredPtMinutes())
+                .ticketExpiresAt(c.getTrainingSession().getTicket().getExpiresAt())
+                .sessionDate(c.getFormerSessionDate() != null
+                        ? c.getFormerSessionDate() : c.getTrainingSession().getSessionDate())
                 .formerPtProfileId(c.getFormerPtProfile() != null
                         ? c.getFormerPtProfile().getId() : null)
                 .formerPtName(c.getFormerPtProfile() != null
@@ -63,6 +77,19 @@ public class SessionPtCancellationDto {
                 .estimatedRefund(estimatedRefund)
                 .refundAmount(c.getRefundAmount())
                 .resolvedAt(c.getResolvedAt())
+                .cancelledAt(c.getCreatedAt())
+                .reason(c.getCancellationReason())
+                .lateCancellation(c.getLateCancellation())
+                .proposedDate(c.getProposedDate())
+                .proposedSlotStart(c.getProposedSlotStart())
+                .extensionStatus(c.getExtensionStatus())
+                .extensionReason(c.getExtensionReason())
+                .extensionDays(c.getExtensionDays())
+                .extensionDecision(c.getExtensionDecision())
+                .extensionReviewedBy(c.getExtensionReviewedBy())
+                .extensionReviewedAt(c.getExtensionReviewedAt())
+                .responsibleParty("PT")
+                .customerName(c.getTrainingSession().getTicket().getCustomer().getFullName())
                 .build();
     }
 }

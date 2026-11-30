@@ -1,5 +1,6 @@
 package com.fitmatch.service;
 
+import com.fitmatch.entity.PlatformTicketConfig;
 import com.fitmatch.exception.BusinessException;
 import com.fitmatch.service.support.PackageDayGenerator;
 import org.junit.jupiter.api.Test;
@@ -57,6 +58,8 @@ class PackageDayGeneratorTest {
         assertThatThrownBy(() -> generator.generate(null, 5))
                 .isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> generator.generate(LocalDate.of(2026, 8, 13), 0))
+                .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> generator.generate(LocalDate.of(2026, 8, 13), PlatformTicketConfig.MAX_PACKAGE_DAYS + 1))
                 .isInstanceOf(BusinessException.class);
     }
 }

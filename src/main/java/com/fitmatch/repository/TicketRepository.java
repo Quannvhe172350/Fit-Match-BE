@@ -20,7 +20,28 @@ import java.util.Optional;
 @Repository
 public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecificationExecutor<Ticket> {
 
+    @Query("""
+            select t from PaymentOrder p join p.ticket t
+            where t.groupClass.id = :groupId and t.customer.id = :customerId
+              and t.status = com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT
+              and p.status = com.fitmatch.common.enums.PaymentStatus.PENDING and p.expiresAt > :now
+            """)
+    Optional<Ticket> findPendingGroupSeat(Long groupId, Long customerId, java.time.LocalDateTime now);
+
+    @Query("""
+            select count(t) from PaymentOrder p join p.ticket t
+            where t.groupClass.id = :groupId
+              and t.status = com.fitmatch.common.enums.TicketStatus.PENDING_PAYMENT
+              and p.status = com.fitmatch.common.enums.PaymentStatus.PENDING and p.expiresAt > :now
+            """)
+    long countPendingGroupSeats(Long groupId, java.time.LocalDateTime now);
+
+
+    List<Ticket> findByGroupClass_IdAndStatusOrderById(Long groupId, TicketStatus status);
+
     Optional<Ticket> findByIdAndCustomer_Username(Long id, String username);
+
+    Optional<Ticket> findByCustomer_IdAndWalletPaymentKey(Long customerId, String walletPaymentKey);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select t from Ticket t where t.id = :id and t.customer.username = :username")

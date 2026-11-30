@@ -28,6 +28,7 @@ public class TicketResponse {
     private String customerName;
 
     private Long ticketTypeId;
+    private Long groupClassId;
     private String ticketTypeName;
     private Long gymProfileId;
     private String gymName;
@@ -117,6 +118,7 @@ public class TicketResponse {
     private static TicketResponseBuilder base(Ticket t) {
         return TicketResponse.builder()
                 .id(t.getId())
+                .groupClassId(t.getGroupClass() == null ? null : t.getGroupClass().getId())
                 .customerId(t.getCustomer().getId())
                 .customerName(t.getCustomer().getFullName())
                 .ticketTypeId(t.getTicketType().getId())

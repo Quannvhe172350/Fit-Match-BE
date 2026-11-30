@@ -43,6 +43,41 @@ public class SessionController {
     private final SessionPtCancellationService cancellationService;
     private final com.fitmatch.service.TicketReviewService reviewService;
 
+    public record GymRebookingRequest(@jakarta.validation.constraints.NotNull LocalDate date,
+            @jakarta.validation.constraints.Positive Long ptId, java.time.LocalTime slotStart) {}
+
+    @PutMapping("/{id}/gym-rebooking")
+    public ApiResponse<TrainingSessionResponse> rebookGymCancellation(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody GymRebookingRequest request) {
+        return ApiResponse.success(schedulingService.rebookGymCancellation(
+                user.getUsername(), id, request.date(), request.ptId(), request.slotStart()));
+    }
+
+    @PutMapping("/{id}/pt-rebooking")
+    public ResponseEntity<ApiResponse<TrainingSessionResponse>> rebookPt(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody com.fitmatch.dto.ticket.RebookPtSessionRequest request) {
+        return ResponseEntity.ok(ApiResponse.success("PT session rebooked",
+                schedulingService.rebookPt(user.getUsername(), id, request)));
+    }
+
+    @PostMapping("/{id}/pt-cancellation/extension")
+    public ResponseEntity<ApiResponse<SessionPtCancellationDto>> requestExtension(
+            @AuthenticationPrincipal UserDetails user, @PathVariable Long id,
+            @Valid @RequestBody ExtensionRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(cancellationService.requestExtension(
+                user.getUsername(), id, request.getReason())));
+    }
+
+    @lombok.Getter
+    @lombok.Setter
+    public static class ExtensionRequest {
+        @jakarta.validation.constraints.NotBlank
+        @jakarta.validation.constraints.Size(max = 1000)
+        private String reason;
+    }
+
     @Operation(summary = "Lịch tập của tôi trong một khoảng ngày",
             description = "Actor: **Customer**. Lọc khoảng ngày ở server. FE dùng cho lịch cá nhân "
                     + "và cho cảnh báo 'ngày này bạn đã có buổi tập ở phòng gym khác'.")
@@ -56,18 +91,28 @@ public class SessionController {
     }
 
     @Operation(summary = "Dời ngày tập",
-            description = "Actor: **Customer** (chủ vé). CHỈ vé DAY đổi được sang ngày khác. Vé "
-                    + "nhiều ngày / vé tháng chỉ đổi được KHUNG GIỜ trong chính ngày đó — dùng "
-                    + "PUT /api/sessions/{id}/pt, gọi vào đây với ngày khác sẽ nhận 409. Hạn đổi là "
-                    + "00:00 của ngày tập; ngày mới phải trong hạn dùng vé và không trùng một ngày "
-                    + "khác của chính vé đó. Buổi có PT thì ngày mới phải còn đúng khung giờ đó.")
+            description = "Actor: **Customer** (chủ vé). Vé DAY được chọn ngày khác. Vé nhiều ngày "
+                    + "chỉ đổi trong ngày đã đặt. Yêu cầu đổi trước giờ bắt đầu buổi gốc ít nhất 12 giờ. "
+                    + "Với buổi PT, slotStart phải là giờ còn ở tương lai. branchId là chi nhánh "
+                    + "đang hoạt động thuộc cùng phòng gym.")
     @PutMapping("/{id}/date")
     public ResponseEntity<ApiResponse<TrainingSessionResponse>> updateDate(
             @AuthenticationPrincipal UserDetails userDetails,
             @PathVariable Long id,
             @Valid @RequestBody UpdateSessionDateRequest request) {
         return ResponseEntity.ok(ApiResponse.success("Session date updated",
-                schedulingService.updateDate(userDetails.getUsername(), id, request.getDate())));
+                schedulingService.updateDate(userDetails.getUsername(), id, request.getDate(),
+                        request.getSlotStart(), request.getPtId(), request.getBranchId())));
+    }
+
+    @GetMapping("/{id}/reschedule-slots")
+    public ApiResponse<List<com.fitmatch.dto.pt.PtSlotCellDto>> rescheduleSlots(
+            @AuthenticationPrincipal UserDetails userDetails, @PathVariable Long id,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(defaultValue = "false") boolean includeAlternatives,
+            @RequestParam(required = false) Long branchId) {
+        return ApiResponse.success(schedulingService.rescheduleSlots(
+                userDetails.getUsername(), id, date, includeAlternatives, branchId));
     }
 
     @Operation(summary = "Chọn / đổi PT cho một ngày",

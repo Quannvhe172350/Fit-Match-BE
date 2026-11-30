@@ -6,10 +6,15 @@ import com.fitmatch.dto.ticket.TrainingSessionResponse;
 import com.fitmatch.dto.ticket.UpdateSessionPtRequest;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
+import com.fitmatch.dto.pt.PtSlotCellDto;
 import java.util.List;
 
 /** Đặt lịch và chỉnh sửa ngày tập của một vé đã kích hoạt. */
 public interface TicketSchedulingService {
+
+    TrainingSessionResponse rebookGymCancellation(String customerUsername, Long sessionId,
+            java.time.LocalDate date, Long ptId, java.time.LocalTime slotStart);
 
     /**
      * Đặt lịch cho vé. Vé DAY: một ngày. Vé PACKAGE: server sinh đủ dayCount
@@ -22,10 +27,35 @@ public interface TicketSchedulingService {
     List<TrainingSessionResponse> mySessions(String customerUsername, LocalDate from, LocalDate to);
 
     /** Dời NGÀY — chỉ vé DAY. Vé nhiều ngày chỉ đổi giờ trong ngày, qua {@link #setPt}. */
-    TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date);
+    default TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date) {
+        return updateDate(customerUsername, sessionId, date, null);
+    }
+
+    default TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date, LocalTime slotStart) {
+        return updateDate(customerUsername, sessionId, date, slotStart, null);
+    }
+
+    default TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date,
+                                               LocalTime slotStart, Long ptId) {
+        return updateDate(customerUsername, sessionId, date, slotStart, ptId, null);
+    }
+
+    TrainingSessionResponse updateDate(String customerUsername, Long sessionId, LocalDate date,
+                                       LocalTime slotStart, Long ptId, Long branchId);
+
+    default List<PtSlotCellDto> rescheduleSlots(String customerUsername, Long sessionId, LocalDate date,
+                                               boolean includeAlternatives) {
+        return rescheduleSlots(customerUsername, sessionId, date, includeAlternatives, null);
+    }
+
+    List<PtSlotCellDto> rescheduleSlots(String customerUsername, Long sessionId, LocalDate date,
+                                       boolean includeAlternatives, Long branchId);
 
     /** Đổi khung giờ PT trong cùng ngày, hoặc bổ sung PT cho ngày đang trống (câu 34). */
     TrainingSessionResponse setPt(String customerUsername, Long sessionId, UpdateSessionPtRequest request);
+
+    TrainingSessionResponse rebookPt(String customerUsername, Long sessionId,
+            com.fitmatch.dto.ticket.RebookPtSessionRequest request);
 
     /** Bỏ PT khỏi một ngày. Không hoàn tiền — phụ phí PT tính theo vé, không theo ngày. */
     TrainingSessionResponse removePt(String customerUsername, Long sessionId);

@@ -17,6 +17,7 @@ import com.fitmatch.repository.PtProfileRepository;
 import com.fitmatch.repository.PtShiftAssignmentRepository;
 import com.fitmatch.repository.TrainingSessionRepository;
 import com.fitmatch.service.PtSlotQueryService;
+import com.fitmatch.service.support.BranchCapacityValidator;
 import com.fitmatch.service.support.ShiftSlotResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -62,12 +63,13 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
     private final TrainingSessionRepository sessionRepository;
     private final ShiftSlotResolver slotResolver;
     private final com.fitmatch.repository.SessionPtAddonRepository addonRepository;
+    private final com.fitmatch.repository.SessionPtCancellationRepository cancellationRepository;
 
     @Override
     @Transactional(readOnly = true)
     public List<PtSlotCellDto> search(Long branchId, LocalDate date, LocalTime startTime,
                                       Integer minutes) {
-        return buildCells(branchId, null, date, date, minutes).stream()
+        return buildCells(branchId, null, date, date, minutes, null).stream()
                 .filter(c -> startTime.equals(c.getStartTime()))
                 // Chọn giờ trước thì chỉ hiện PT thật sự còn trống — ô đã kín ở
                 // chiều này là nhiễu, khác với lưới (nơi ô mờ vẫn có ý nghĩa).
@@ -86,7 +88,13 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "Khoảng ngày tối đa " + MAX_RANGE_DAYS + " ngày");
         }
-        return buildCells(branchId, ptId, from, to, minutes);
+        return buildCells(branchId, ptId, from, to, minutes, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PtSlotCellDto> gridForReschedule(Long branchId, Long ptId, LocalDate date, Integer minutes, Long sessionId) {
+        return buildCells(branchId, ptId, date, date, minutes, sessionId);
     }
 
     // ---------- lõi ----------
@@ -99,7 +107,7 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
      * theo từng ngày: lưới một tháng của chi nhánh 10 PT là 300+ ô.
      */
     private List<PtSlotCellDto> buildCells(Long branchId, Long ptId, LocalDate from, LocalDate to,
-                                           Integer minutes) {
+                                           Integer minutes, Long excludedSessionId) {
         List<Long> ptIds = activePtIdsOfBranch(branchId);
         if (ptId != null) {
             if (!ptIds.contains(ptId)) {
@@ -117,13 +125,26 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
         if (rows.isEmpty()) {
             return List.of();
         }
+        var branch = rows.getFirst().getGymShift().getGymBranch();
+        if (!branch.isActive()) {
+            return List.of();
+        }
+        Map<LocalDate, List<BranchCapacityValidator.FullInterval>> fullByDate = new HashMap<>();
+        if (branch.getCapacity() != null) {
+            sessionRepository.findByGymBranch_IdAndSessionDateBetweenAndStatusInOrderBySessionDateAscPtSlotStartAsc(
+                    branchId, from, to, HOLDING).stream()
+                    .filter(session -> excludedSessionId == null || !excludedSessionId.equals(session.getId()))
+                    .collect(Collectors.groupingBy(TrainingSession::getSessionDate))
+                    .forEach((date, sessions) -> fullByDate.put(date,
+                            BranchCapacityValidator.fullIntervals(sessions, branch.getCapacity())));
+        }
 
         Map<Long, PtProfile> profiles = ptProfileRepository.findAllById(ptIds).stream()
                 .collect(Collectors.toMap(PtProfile::getId, Function.identity()));
         Map<Long, List<PtLeaveRequest>> leavesByPt = leaveRequestRepository
                 .findOverlappingForPts(ptIds, LeaveStatus.APPROVED, from, to).stream()
                 .collect(Collectors.groupingBy(r -> r.getPtProfile().getId()));
-        Map<String, List<Busy>> busy = busyRanges(ptIds, from, to);
+        Map<String, List<Busy>> busy = busyRanges(ptIds, from, to, excludedSessionId);
 
         /*
          * Gom ca theo (PT, ngày) trước khi cắt slot. Bắt buộc từ khi buổi được
@@ -174,8 +195,8 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
                         .endTime(end)
                         // Giao khoảng, không so bằng giờ bắt đầu: một buổi dài có
                         // thể chặn nhiều khung bắt đầu khác nhau.
-                        .taken(busyHere.stream().anyMatch(b ->
-                                slotResolver.overlaps(start, end, b.start(), b.end())))
+                        .taken(busyHere.stream().anyMatch(b -> slotResolver.overlaps(start, end, b.start(), b.end()))
+                                || fullByDate.getOrDefault(date, List.of()).stream().anyMatch(window -> window.overlaps(start, end)))
                         .build());
             }
         }
@@ -210,17 +231,26 @@ public class PtSlotQueryServiceImpl implements PtSlotQueryService {
      * thể dài hơn một slot, nên một buổi chặn nhiều khung bắt đầu khác nhau chứ
      * không riêng khung trùng mốc với nó.
      */
-    private Map<String, List<Busy>> busyRanges(List<Long> ptIds, LocalDate from, LocalDate to) {
+    private Map<String, List<Busy>> busyRanges(List<Long> ptIds, LocalDate from, LocalDate to, Long excludedSessionId) {
         Map<String, List<Busy>> byPtDate = new HashMap<>();
+        for (var c : cancellationRepository.findByFormerPtProfile_IdInAndFormerSessionDateBetween(ptIds, from, to)) {
+            byPtDate.computeIfAbsent(key(c.getFormerPtProfile().getId(), c.getFormerSessionDate(), null),
+                    x -> new ArrayList<>()).add(new Busy(c.getFormerSlotStart(),
+                    c.getFormerSlotEnd() == null ? LocalTime.MAX : c.getFormerSlotEnd()));
+        }
         for (var addon : addonRepository.findByPtProfile_IdInAndSessionDateBetweenAndStatusAndHoldExpiresAtAfter(
                 ptIds, from, to, com.fitmatch.common.enums.PtAddonStatus.PENDING_PAYMENT,
                 java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")))) {
             byPtDate.computeIfAbsent(key(addon.getPtProfile().getId(), addon.getSessionDate(), null), x -> new ArrayList<>())
                     .add(new Busy(addon.getSlotStart(), addon.getSlotEnd()));
         }
+        for (var group : sessionRepository.occupyingGroupClasses(ptIds, from, to)) {
+            byPtDate.computeIfAbsent(key(group.getPtProfile().getId(), group.getClassDate(), null), x -> new ArrayList<>())
+                    .add(new Busy(group.getStartTime(), group.getEndTime()));
+        }
         for (TrainingSession s : sessionRepository
                 .findByPtProfile_IdInAndSessionDateBetweenAndStatusIn(ptIds, from, to, HOLDING)) {
-            if (s.getPtProfile() == null) {
+            if (s.getPtProfile() == null || (excludedSessionId != null && excludedSessionId.equals(s.getId()))) {
                 continue;
             }
             byPtDate.computeIfAbsent(key(s.getPtProfile().getId(), s.getSessionDate(), null),

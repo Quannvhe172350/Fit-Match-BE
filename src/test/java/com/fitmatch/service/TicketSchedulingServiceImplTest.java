@@ -54,20 +54,58 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TicketSchedulingServiceImplTest {
 
+    @Test
+    void returnedPackagePtSessionCanBeRebookedWithoutBuyingAnotherDay() {
+        Ticket t = ticket(TicketKind.PACKAGE, 10, true);
+        t.setSettlementStatus(com.fitmatch.common.enums.SettlementStatus.HELD);
+        t.setExpiresAt(java.time.LocalDateTime.now().plusDays(20));
+        TrainingSession s = TrainingSession.builder().id(700L).ticket(t).gymBranch(branch)
+                .dayIndex(3).sessionDate(LocalDate.now().minusDays(1))
+                .status(SessionStatus.PT_REBOOK_AVAILABLE).build();
+        when(sessionRepository.findByIdAndTicket_Customer_Username(700L, USERNAME)).thenReturn(Optional.of(s));
+        var req = new com.fitmatch.dto.ticket.RebookPtSessionRequest();
+        req.setDate(LocalDate.now().plusDays(3));
+        req.setPtId(PT_ID);
+        req.setSlotStart(SLOT);
+        service.rebookPt(USERNAME, 700L, req);
+        assertThat(s.getDayIndex()).isEqualTo(3);
+        assertThat(s.getSessionDate()).isEqualTo(req.getDate());
+        assertThat(s.getPtProfile().getId()).isEqualTo(PT_ID);
+        verify(sessionLifecycle).transition(s, SessionStatus.SCHEDULED, "Khách đặt bù lượt PT bị hủy");
+        verify(ptCancellationService).markReplaced(700L);
+        verify(sessionRepository).save(s);
+        verify(ticketRepository, never()).save(any());
+    }
+
+    @Test
+    void cannotRebookReturnedCreditWhileRefundIsPending() {
+        Ticket t = ticket(TicketKind.PACKAGE, 10, true);
+        t.setSettlementStatus(com.fitmatch.common.enums.SettlementStatus.REFUND_PENDING);
+        TrainingSession s = TrainingSession.builder().id(700L).ticket(t)
+                .status(SessionStatus.PT_REBOOK_AVAILABLE).build();
+        when(sessionRepository.findByIdAndTicket_Customer_Username(700L, USERNAME)).thenReturn(Optional.of(s));
+        assertThatThrownBy(() -> service.rebookPt(USERNAME, 700L, new com.fitmatch.dto.ticket.RebookPtSessionRequest()))
+                .isInstanceOf(BusinessException.class);
+        verify(ptCancellationService, never()).markReplaced(any());
+    }
+
     private static final String USERNAME = "customer1";
     private static final Long TICKET_ID = 100L;
     private static final Long PT_ID = 11L;
     private static final LocalTime SLOT = LocalTime.of(18, 0);
 
     @Mock private TicketRepository ticketRepository;
+    @Mock private com.fitmatch.repository.TicketTypeRepository ticketTypeRepository;
     @Mock private TrainingSessionRepository sessionRepository;
     @Mock private PtProfileRepository ptProfileRepository;
     @Mock private SessionSchedulingValidator schedulingValidator;
+    @Mock private com.fitmatch.service.support.BranchCapacityValidator capacityValidator;
     @Mock private PtSlotValidator ptSlotValidator;
     @Spy private PackageDayGenerator packageDayGenerator = new PackageDayGenerator();
     @Mock private SessionLifecycle sessionLifecycle;
     @Mock private NotificationDispatcher notificationDispatcher;
     @Mock private com.fitmatch.service.SessionPtCancellationService ptCancellationService;
+    @Mock private LoyaltyService loyaltyService;
     @InjectMocks private TicketSchedulingServiceImpl service;
     @Mock private SessionPtAddonService addonService;
 
@@ -275,6 +313,58 @@ class TicketSchedulingServiceImplTest {
         verify(ptSlotValidator).resolveSlot(PT_ID, branch.getId(), newDate, SLOT, 500L,
                 t.getMinutesPerDay());
         assertThat(s.getPtSlotEnd()).isEqualTo(LocalTime.of(19, 0));
+    }
+
+    @Test
+    void updateDate_canMoveTimeWithoutChangingTheTrainingDay() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, true);
+        LocalDate day = LocalDate.now().plusDays(3);
+        TrainingSession session = session(ticket, day, PtProfile.builder().id(PT_ID).build());
+        LocalTime newStart = SLOT.plusHours(1);
+        when(ptSlotValidator.resolveSlot(PT_ID, branch.getId(), day, newStart, 500L, ticket.getMinutesPerDay()))
+                .thenReturn(new PtSlotValidator.ResolvedSlot(null, newStart, newStart.plusHours(1), List.of()));
+
+        service.updateDate(USERNAME, 500L, day, newStart);
+
+        assertThat(session.getSessionDate()).isEqualTo(day);
+        assertThat(session.getPtSlotStart()).isEqualTo(newStart);
+        assertThat(session.getPtSlotEnd()).isEqualTo(newStart.plusHours(1));
+        verify(notificationDispatcher).sessionRescheduled(session, day);
+    }
+
+    @Test
+    void updateDate_canSwitchTrainerAtTheSameTimeWithoutChangingTheTrainingDay() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, true);
+        LocalDate day = LocalDate.now().plusDays(3);
+        User formerTrainer = User.builder().username("previous-pt").build();
+        TrainingSession session = session(ticket, day,
+                PtProfile.builder().id(PT_ID).user(formerTrainer).build());
+        PtProfile replacement = PtProfile.builder().id(29L).displayName("Available trainer").build();
+        when(ptProfileRepository.lockById(29L)).thenReturn(Optional.of(replacement));
+        when(ptProfileRepository.findById(29L)).thenReturn(Optional.of(replacement));
+
+        var updated = service.updateDate(USERNAME, 500L, day, SLOT, 29L);
+
+        assertThat(updated.getPtProfileId()).isEqualTo(29L);
+        assertThat(session.getSessionDate()).isEqualTo(day);
+        assertThat(session.getPtSlotStart()).isEqualTo(SLOT);
+        verify(ptSlotValidator).resolveSlot(29L, branch.getId(), day, SLOT, 500L, ticket.getMinutesPerDay());
+        verify(notificationDispatcher).sessionRescheduled(session, day);
+        verify(notificationDispatcher).sessionPtReleased(500L, formerTrainer, day, SLOT);
+    }
+
+    @Test
+    void updateDate_doesNotAddAnUnpaidTrainerToASelfTrainingSession() {
+        Ticket ticket = ticket(TicketKind.DAY, 1, false);
+        LocalDate day = LocalDate.now().plusDays(3);
+        TrainingSession session = session(ticket, day, null);
+
+        assertThatThrownBy(() -> service.updateDate(USERNAME, 500L, day.plusDays(1), SLOT, PT_ID))
+                .isInstanceOf(BusinessException.class);
+
+        assertThat(session.getPtProfile()).isNull();
+        assertThat(session.getSessionDate()).isEqualTo(day);
+        verify(sessionRepository, never()).save(any());
     }
 
     // ---------- PT ----------
